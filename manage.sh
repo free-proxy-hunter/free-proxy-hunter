@@ -5,7 +5,9 @@
 
 set -e
 
-PROJECT_ROOT="/Users/cc11001100/github/free-proxy-hunter/free-proxy-hunter"
+# 由脚本自身位置推导，避免硬编码某台机器/某人家的绝对路径。
+# （曾经写死 /Users/cc11001100/...，在 Linux 上直接不可用。）
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 API_DIR="$PROJECT_ROOT/free-proxy-hunter-api-server"
 WEB_DIR="$PROJECT_ROOT/free-proxy-hunter-webpage"
 SCANNER_DIR="$PROJECT_ROOT/free-proxy-scanner"
@@ -55,8 +57,8 @@ build_api() {
         cp configs/config.example.yaml configs/config.yaml
     fi
 
-    # 编译
-    go build -o free-proxy-hunter-api-server cmd/server/main.go
+    # 编译（按包路径构建，main.go 里只放了入口，装配在 bootstrap_*.go）
+    go build -o free-proxy-hunter-api-server ./cmd/server
 
     log_success "API 服务器构建完成"
 }

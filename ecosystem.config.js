@@ -4,7 +4,8 @@ module.exports = {
     {
       name: 'free-proxy-api',
       script: './free-proxy-hunter-api-server',
-      cwd: '/home/cc11001100/github/free-proxy-hunter/free-proxy-hunter/free-proxy-hunter-api-server',
+      // 用 __dirname 推导：pm2 从任意目录执行 ecosystem.config.js 都能找到子仓库。
+      cwd: __dirname + '/free-proxy-hunter-api-server',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
@@ -31,7 +32,7 @@ module.exports = {
       name: 'free-proxy-web',
       script: 'npm',
       args: 'run dev',
-      cwd: '/home/cc11001100/github/free-proxy-hunter/free-proxy-hunter/free-proxy-hunter-webpage',
+      cwd: __dirname + '/free-proxy-hunter-webpage',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
@@ -55,7 +56,7 @@ module.exports = {
     {
       name: 'free-proxy-scanner',
       script: './free-proxy-scanner',
-      cwd: '/home/cc11001100/github/free-proxy-hunter/free-proxy-hunter/free-proxy-scanner',
+      cwd: __dirname + '/free-proxy-scanner',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,

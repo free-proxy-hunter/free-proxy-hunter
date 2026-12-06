@@ -3,7 +3,8 @@
 # Free Proxy Hunter 启动脚本
 # 使用 nohup 保持进程运行
 
-PROJECT_DIR="/home/cc11001100/github/free-proxy-hunter/free-proxy-hunter"
+# 由脚本自身位置推导，仓库换机器/换路径都不用改脚本。
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 API_DIR="$PROJECT_DIR/free-proxy-hunter-api-server"
 WEB_DIR="$PROJECT_DIR/free-proxy-hunter-webpage"
 SCANNER_DIR="$PROJECT_DIR/free-proxy-scanner"
@@ -48,9 +49,15 @@ start_scanner() {
     echo -e "${GREEN}扫描器已启动，PID: $!${NC}"
 }
 
-# 启动代理池保活检测（常驻循环：拉取待复验代理 → 真实验证 → 上报）
+# 启动代理池保活检测（可选的外部消费者）。
+#
+# 注意：api-server 内置 prober 已经按评分退避周期性复验（见
+# docs/ARCHITECTURE-MAP.md §十九），库存新鲜度不依赖本进程。
+# 本消费者从与内置 prober 相同的队列领取（取走即预占）并借用 api-server
+# 的统一判据（/api/v1/scanner/probe），因此两者不会重复探测同一批代理；
+# 它的价值是「用扫描节点的出口去看代理」，可选部署。
 start_keepalive() {
-    echo -e "${GREEN}启动代理池保活检测...${NC}"
+    echo -e "${GREEN}启动代理池保活检测（外部消费者，可选）...${NC}"
     nohup $SCANNER_DIR/free-proxy-scanner keepalive --interval 60s --concurrent 20 --batch-size 100 > $LOG_DIR/keepalive.log 2>&1 &
     echo $! > $PID_DIR/keepalive.pid
     echo -e "${GREEN}保活检测已启动，PID: $!${NC}"
