@@ -185,3 +185,17 @@ curl 经这几条 socks5 到 ip-api 只用 0.7-1.3s，说明代理本身没问�
 - api-server 重启后 10 批 `POST /scanner/report` 全部 200，**拒绝批次 0**（修复前同口径约 61.5% 的批次会被拒）。
 - scanner 新二进制在同一轮公开列表里持续上报 `source=scan-list`，库内 `scan-list` 可用数从 149 涨到 226+。
 - 双节点分工：node1（发现，shard 0/3）+ node2（任务型）同时在线，CIDR 任务队列持续流转。
+
+## 十二、第六轮：健康端点监听在 :0（配置默认值缺陷）
+
+发现 node1 健康端点日志打印 `:0/healthz`，端口监听不存在。根因：`config.Load`
+只在**配置文件不存在**时才 `setDefaults()`；而 node1 的 `configs/config.yaml`
+存在但没写 `scanner.health_port`，于是该键落成零值 → 监听随机端口，等于没有
+健康端点；`log.level` 同理为空串。
+
+修：`setDefaults()` 无条件前置调用（Viper 默认值只在键缺失时生效，文件里写了
+的键不受影响）。新增 `TestLoad_ExistingFileStillFillsDefaults`。
+
+端到端：部署后 `:2112`（node1）与 `:2113`（node2）均返回完整 healthz。
+
+顺带：根仓库把历史误加进版本库的 `logs/*.log`、`pids/watchdog.pid` 移出跟踪。
