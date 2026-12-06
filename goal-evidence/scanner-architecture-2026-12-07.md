@@ -89,3 +89,24 @@ webpage: npm run build                           ✅
 2. 库内 42951 行历史数据 source 仍为 NULL（修复只对新上报生效；如需回填，可按
    `task_id=900000 → scan-list` 做一次数据订正）。
 3. `cmd/diag/*` 8 个诊断工具仍各自独立，未纳入 `go.work`（它们是独立 `package main`，不影响主构建）。
+
+
+## 七、遗留项收尾（第二轮）
+
+1. **来源数据订正**：历史 42948 行 `source IS NULL` 按语义回填——
+   `task_id=900000`（42551 行，公开列表虚拟号）与 `task_id=0`（397 行，早期公开
+   列表批次）→ `scan-list`；`task_id=18`（1 行真实 CIDR 任务）→ `scan-cidr`。
+   订正前用 `mysqldump --where` 备份到 `/tmp/proxies_source_null_20261207_024357.sql`。
+   结果：全库无 NULL，`scan-list` 43014 行（149 可用）、`scan-cidr` 508 行（104 可用），
+   首次能对比两条发现路径的真实可用率。
+2. **`cmd/diag/*` 归属**：核实 10 个包都在 `go build ./...` 内且构建通过，
+   「未纳入 go.work」是误判，无需处理。
+3. **另三个子仓库**（dynamic-proxy-server / goat-server / webpage）的悬空改动是
+   其它并行会话的在途工作，按全局约定不触碰。
+
+## 八、又一个真实缺陷：进度监控 goroutine 泄漏
+
+`monitorProgress` 每轮扫描启动一次，却把 `<-s.taskPool.stopCh` 写在 select 里——
+channel 每次循环重新求值，而 `s.taskPool` 下一轮被整体替换；goroutine 会「改盯」
+新 pool，自己那一轮结束不退出，长跑下单调增长。改为 `monitorProgressFor(pool, stopCh)`
+钉死本轮 pool；新增 `TestMonitorProgressStopsWithItsOwnPool` 复现锁定。
