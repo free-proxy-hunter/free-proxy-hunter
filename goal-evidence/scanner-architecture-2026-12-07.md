@@ -110,3 +110,25 @@ webpage: npm run build                           ✅
 channel 每次循环重新求值，而 `s.taskPool` 下一轮被整体替换；goroutine 会「改盯」
 新 pool，自己那一轮结束不退出，长跑下单调增长。改为 `monitorProgressFor(pool, stopCh)`
 钉死本轮 pool；新增 `TestMonitorProgressStopsWithItsOwnPool` 复现锁定。
+
+## 九、第三轮：两个「算力浪费」根因
+
+### 9.1 公共源网段只增不减
+`public_source_ranges` 实测 11997 行全 enabled，但 7 天内被拉取过的仅 797 行（6.6%）。
+`TaskReplenisher.allRanges()` 无条件把全部段放进轮转 → ~93% 算力扫早已从源列表消失的网段。
+修：`publicSourceRangesFromDB` 叠加 `fetched_at` 7 天有效期；新增
+`TestPublicSourceRangesOnlyFresh`。顺带发现并注释了 `PublicSourceRange.Enabled`
+的 GORM 零值坑（false 会被 default:true 覆盖）。
+
+### 9.2 陈旧 pending 任务冻结补充器（更严重）
+280 条 2026-11-12 生成的 auto 任务从未被领取（`claimed_by` 全空、已僵 25 天），
+而补充器按 `outstanding(pending+running)` 计数判断是否补任务 → outstanding 恒
+≥ 低水位(10)，**再也不会创建任何新任务，扫描永远停在那批陈旧网段上**。
+
+修：新增 `retireStalePending()`，把「从未领取且超过 7 天」的 auto 任务归档为
+paused（阈值 > replenishCoolDown 24h，只动 `auto ` 前缀，不碰人工任务）；新增
+`TestRetireStalePendingUnblocksReplenish`。
+
+端到端：部署后补充器首次 tick 即归档 280 条僵尸（paused 13→293），并补出新
+auto 任务（id 57840+）。僵尸元数据备份在
+`~/backups/free-proxy-hunter/stale_pending_20261207.txt`。
