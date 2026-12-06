@@ -23,13 +23,20 @@ import (
 	"strings"
 )
 
-// EchoURLs 是回显站候选列表，顺序即尝试顺序：先快后慢。
+// EchoURLs 是回显站候选列表，顺序即尝试顺序。
 //
-// 选站标准（2026-11 实测）：
-//   - myip.ipip.net / ip.3322.net 是纯文本中文/英文回显，0.1-0.2s
-//   - ident.me / ifconfig.me/ip 是纯文本回显，0.4-0.7s
-//   - ipinfo.io/json 是 JSON（"ip" 字段），0.6s
-//   - ip-api.com/json 是 JSON（"query" 字段），最慢约 3s，放最后
+// 选站标准要同时看**两个视角**，只看本机直连快慢会害了海外代理：
+//
+//   - 本机直连：国内站(myip.ipip.net / ip.3322.net) 0.1-0.2s 最快；
+//   - 经海外代理：国内站反而要 3-4s（实测 192.252.220.89 经 socks5 到
+//     myip.ipip.net 3.96s，到 ident.me 仅 1.1s）。免费代理绝大多数出口在
+//     海外，把国内站放首位会让它们在前两个站就耗掉 8s 复验预算的大半。
+//
+// 因此顺序改为「海外可达且快」在前：
+//   - ident.me / ifconfig.me/ip：纯文本，经海外代理 0.4-1.1s
+//   - ipinfo.io/json：JSON("ip" 字段)，0.6s
+//   - myip.ipip.net / ip.3322.net：国内快、海外慢，放中段兜底
+//   - ip-api.com/json：JSON("query" 字段)，最慢约 3s，放最后
 //
 // 已移除的站点（不要加回来）：
 //   - httpbin.org/ip：实测直连 5s 超时，作为首个站点会拖慢每一轮；
@@ -39,11 +46,11 @@ import (
 // 多站冗余的意义：代理出口可能拦截个别站点或丢连接，单站失败不代表代理不
 // 转发；站点越多，「取不到出口 IP」的误杀越少。
 var EchoURLs = []string{
-	"http://myip.ipip.net",
-	"http://ip.3322.net",
 	"http://ident.me",
 	"http://ifconfig.me/ip",
 	"http://ipinfo.io/json",
+	"http://ip.3322.net",
+	"http://myip.ipip.net",
 	"http://ip-api.com/json",
 }
 
