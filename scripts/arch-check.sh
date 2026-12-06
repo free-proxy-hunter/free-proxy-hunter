@@ -147,6 +147,29 @@ if [ -f "$KA" ] && grep -q 'validator\.NewValidator\|validator\.NewPostValidator
   echo "  $KA 用 scanner Validator 做保活判据（应改走 api-server 统一判据）"; say_list
 fi
 
+echo "== 11. 回显站清单只能有一份（shared/ipcheck，禁止各仓库自维护回显站列表）=="
+# 回显站清单的顺序直接决定「取回显」这一步早上花多少时间；历史上出现过 4 份
+# 各自演化的清单（scanner ip_verifier、api-server verifier、cmd/restore、
+# shared），顺序一旦分叉，同一代理在 scanner 判活、在 server 判死（2026-12-07
+# 实测上报复验拒绝率 61.5%，修复后降到 ~30%）。
+#
+# 判据收窄到「声明了回显站列表」的文件：变量名/注释里出现「回显站」或
+# EchoURLs 才能算。刻意用不同目标的二次验证（post_validator）与需要回显
+# nonce 的转发证明（forward_proof）不是回显站清单，排除在外。
+for repo in free-proxy-scanner free-proxy-hunter-api-server; do
+  [ -d "$repo" ] || continue
+  while read -r f; do
+    [ -n "$f" ] || continue
+    [ -f "$f" ] || continue
+    grep -q 'free-proxy-shared/ipcheck' "$f" 2>/dev/null && continue
+    grep -qiE '回显站|EchoURLs' "$f" 2>/dev/null || continue
+    n=$(grep -oE 'myip\.ipip\.net|ip\.3322\.net|ident\.me|ifconfig\.me|ipinfo\.io|ip-api\.com' "$f" 2>/dev/null | sort -u | wc -l)
+    if [ "$n" -ge 2 ]; then
+      echo "  $f 自维护回显站清单（应改用 shared/ipcheck.EchoURLs）"; say_list
+    fi
+  done < <(find "$repo" -name '*.go' ! -name '*_test.go' 2>/dev/null)
+done
+
 echo
 if [ "$FOUND" -eq 0 ]; then
   echo "✅ 无违规。"
