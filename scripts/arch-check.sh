@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# 架构约束自检（docs/ARCHITECTURE.md §2.2 / §5 的机器可执行版本）。
+#
+# 用法：./scripts/arch-check.sh [--strict]
+#   默认只报告；--strict 时发现违规返回非零（可挂 CI / pre-commit）。
+#
+# 检查项：
+#   1. 生产 Go 文件 ≤ 400 行
+#   2. 单包生产 Go 文件 ≤ 15 个
+#   3. 禁止含糊包名（utils / common / helpers / misc）
+#   4. 跨仓库重复实现（同内容出现在两个子仓库且不在 shared/）
+
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+STRICT=0
+[ "${1:-}" = "--strict" ] && STRICT=1
+
+MAX_LINES=400
+MAX_FILES=15
+REPOS="free-proxy-scanner free-proxy-hunter-api-server shared"
+FOUND=0
+
+say_list() { FOUND=1; }
+
+GO_FILES() {
+  for repo in $REPOS; do
+    [ -d "$repo" ] || continue
+    find "$repo" -name '*.go' ! -name '*_test.go' \
+      -not -path '*/vendor/*' -not -path '*/node_modules/*'
+  done 2>/dev/null
+}
+
+echo "== 1. 单文件行数 ≤ ${MAX_LINES} =="
+while read -r f; do
+  [ -n "$f" ] || continue
+  n=$(wc -l < "$f")
+  if [ "$n" -gt "$MAX_LINES" ]; then
+    echo "  $n  $f"; say_list
+  fi
+done < <(GO_FILES)
+
+echo "== 2. 单包生产文件 ≤ ${MAX_FILES} =="
+while read -r cnt dir; do
+  [ -n "$dir" ] || continue
+  if [ "$cnt" -gt "$MAX_FILES" ]; then
+    echo "  $cnt  $dir"; say_list
+  fi
+done < <(GO_FILES | sed 's|/[^/]*$||' | sort | uniq -c)
+
+echo "== 3. 禁止含糊包名 =="
+for repo in $REPOS; do
+  [ -d "$repo" ] || continue
+  while read -r d; do
+    [ -n "$d" ] || continue
+    echo "  $d"; say_list
+  done < <(find "$repo" -type d \( -name utils -o -name common -o -name helpers -o -name misc \) \
+    -not -path '*/vendor/*' -not -path '*/node_modules/*' \
+    -not -path '*/src/utils' -not -path '*/src/utils/*' 2>/dev/null)
+done
+
+echo "== 4. 跨仓库重复实现 =="
+if [ -d free-proxy-scanner ] && [ -d free-proxy-hunter-api-server ]; then
+  while read -r f; do
+    [ -n "$f" ] || continue
+    b=$(basename "$f")
+    other=$(find free-proxy-hunter-api-server -name "$b" ! -name '*_test.go' 2>/dev/null | head -1)
+    [ -n "$other" ] || continue
+    if cmp -s "$f" "$other"; then
+      in_shared=$(find shared -name "$b" 2>/dev/null | head -1)
+      if [ -z "$in_shared" ]; then
+        echo "  $f == $other（应下沉 shared/）"; say_list
+      fi
+    fi
+  done < <(find free-proxy-scanner -name '*.go' ! -name '*_test.go' 2>/dev/null)
+fi
+
+echo "== 5. 依赖方向（domain 不得依赖 infra/app/cmd）=="
+for repo in $REPOS; do
+  [ -d "$repo" ] || continue
+  while read -r d; do
+    [ -n "$d" ] || continue
+    if grep -rqE '"github.com/free-proxy-hunter[^"]*/(infra|app|cmd)/' "$d" 2>/dev/null; then
+      echo "  $d 引用了上层包"; say_list
+    fi
+  done < <(find "$repo" -type d -name domain 2>/dev/null)
+done
+
+echo "== 6. domain 必须零第三方依赖（只允许标准库）=="
+for repo in $REPOS; do
+  [ -d "$repo" ] || continue
+  while read -r f; do
+    [ -n "$f" ] || continue
+    # 提取 import 块里带域名的路径（标准库无点号，第三方/free-proxy 内部包都有）。
+    if grep -Eq '"[a-zA-Z0-9._-]+\.[a-zA-Z]{2,}/[^"]*"' "$f" 2>/dev/null; then
+      echo "  $f 引用了非标准库包"; say_list
+    fi
+  done < <(find "$repo" \( -path '*/internal/domain/*' -o -path '*/internal/probe/availability/*' \) -name '*.go' ! -name '*_test.go' 2>/dev/null)
+done
+
+echo "== 7. probe 模块：外部只能 import internal/probe 门面，不得伸手进子包 =="
+while read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    */internal/probe/*) continue ;;            # probe 模块内部互引不算
+  esac
+  if grep -q '"github.com/free-proxy-hunter/free-proxy-hunter-api-server/internal/probe/' "$f" 2>/dev/null; then
+    echo "  $f 直接 import 了 probe 子包（应改用 internal/probe 门面）"; say_list
+  fi
+done < <(find free-proxy-hunter-api-server -name '*.go' ! -name '*_test.go' 2>/dev/null)
+
+echo "== 8. 批量探测只能走 internal/probe（禁止手写 sem+wg 循环探测）=="
+# 判据：「探测一批代理」的并发骨架（semaphore + WaitGroup + 调 TestFn）
+# 只允许在 probe 模块内出现。此前的五份实现分别在上报、导入、体检、
+# 调度、网关补货里，重试策略只在其中一份生效。
+while read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    */internal/probe/*) continue ;;
+    */vendor/*|*/node_modules/*) continue ;;
+  esac
+  if grep -Eq 'sem := make\(chan struct\{\}, .*\)' "$f" 2>/dev/null &&
+     grep -Eq 'probe\.(TestFn|RunBatch|BatchTest)|\.probe\(' "$f" 2>/dev/null; then
+    echo "  $f 手写了批量探测并发骨架（应改用 probe.RunBatch/BatchTest）"; say_list
+  fi
+done < <(find free-proxy-hunter-api-server -name '*.go' ! -name '*_test.go' 2>/dev/null)
+
+echo "== 9. 出口 IP 解析只能有一份实现（scanner 与 api-server 共用 shared/ipcheck）=="
+for repo in free-proxy-scanner free-proxy-hunter-api-server; do
+  [ -d "$repo" ] || continue
+  while read -r f; do
+    [ -n "$f" ] || continue
+    # 自己编译「JSON 字段 → IP」正则、或自行实现「公网 IPv4 判定」，都算重复实现。
+    if grep -qE '"origin"|"ipaddress"|"client_ip"' "$f" 2>/dev/null &&
+       grep -qE 'regexp\.MustCompile' "$f" 2>/dev/null &&
+       ! grep -q 'free-proxy-shared/ipcheck' "$f" 2>/dev/null; then
+      echo "  $f 自行实现了出口 IP 解析（应改用 shared/ipcheck）"; say_list
+    fi
+  done < <(find "$repo" -name '*.go' ! -name '*_test.go' 2>/dev/null)
+done
+
+echo "== 10. 保活消费者必须走统一队列与判据（禁止本地重新实现判活）=="
+# 外部 keepalive 只能「领队列 + 上报」，不得在 scanner 里用 Validator/
+# PostValidator 另起一套保活判据（历史上那样做导致「这边说活、网关超时」）。
+KA=free-proxy-scanner/cmd/scanner/cmd/keepalive.go
+if [ -f "$KA" ] && grep -q 'validator\.NewValidator\|validator\.NewPostValidator' "$KA" 2>/dev/null; then
+  echo "  $KA 用 scanner Validator 做保活判据（应改走 api-server 统一判据）"; say_list
+fi
+
+echo
+if [ "$FOUND" -eq 0 ]; then
+  echo "✅ 无违规。"
+  exit 0
+fi
+echo "以上为待处理清单（对应 docs/ARCHITECTURE.md §2.2/§3/§6）。"
+[ "$STRICT" -eq 1 ] && exit 1
+exit 0

@@ -1,0 +1,11 @@
+// Go workspace：把子仓库与共享库放在同一工作区，开发期无需靠
+// replace ../shared 手动同步（replace 仍保留，发布/单独构建不受影响）。
+// 用 go.work 的收益：任何子仓库改了 shared，其它仓库立刻能编译到最新版，
+// 且 go test ./... 在各自目录下照常生效。
+go 1.26.0
+
+use (
+	./free-proxy-hunter-api-server
+	./free-proxy-scanner
+	./shared
+)

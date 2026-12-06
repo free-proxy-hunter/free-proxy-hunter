@@ -6,3 +6,21 @@ server-url.txt
 # 运行时产物
 logs/
 pids/
+
+# 编译/覆盖率产物（根目录下不应出现，各子仓库自己管）
+*.out
+# 临时数据快照，不入库
+healthy-proxies.txt
+sweep_new_main.go.txt
+# 测试输出与本地数据库快照，不入库
+test-results/
+node_modules/
+
+# 验证记录里含真实代理 IP / 内网地址的原始样本，不入库；
+# 结论性的 markdown 复盘（不含 IP）可以入库。
+goal-evidence/real-usable-proxies-*.txt
+goal-evidence/distributed-3node.txt
+goal-evidence/list-scan-*.txt
+goal-evidence/scan-reprobe.txt
+goal-evidence/expose-usable.txt
+goal-evidence/loopback-not-usable.txt

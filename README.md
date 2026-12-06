@@ -1,15 +1,80 @@
-## 免费代理IP池
+# free-proxy-hunter
 
+免费代理的**发现 → 验证 → 存库 → 对外服务**全链路。
 
+产品核心是**动态隧道代理**：客户端把一个网关当作普通 HTTP/SOCKS5 代理使用，
+网关每次请求（或每个会话）从池里实时选一个真实代理，把流量隧道过去。
 
-收集网络上的免费ip，挑选出一些能用的存一下。
+## 仓库结构（多仓库 monorepo）
 
+本仓库是多仓库的**装配层**，各子系统是独立 git 仓库（`git submodule`）：
 
-#### 关于配置文件
-配置文件支持的选择器即JSoup选择器，完整部分见其parser（手册不全）：  
-![Jsoup QueryParser](https://github.com/jhy/jsoup/blob/master/src/main/java/org/jsoup/select/QueryParser.java)
+| 子仓库 | 职责 | 入口 |
+|---|---|---|
+| `free-proxy-scanner/` | 扫描公网找代理、按协议准入验证、上报库存 | 扫描器进程 |
+| `free-proxy-hunter-api-server/` | 库存管理 + **动态隧道网关** + 对外 API + 计费 | `:53361` (API) / `:53363` (HTTP 网关) / `:53364` (SOCKS5) |
+| `free-proxy-hunter-webpage/` | 管理控制台 | `:53362` |
+| `goat-server/` | 靶场（真假代理验证对照） | — |
+| `dynamic-proxy-server/` | 早期的独立动态代理（已被 api-server 内置网关取代，保留作对照） | — |
 
+本仓库自身只放：部署脚本（`start.sh` / `manage.sh` / `ecosystem.config.js`）、
+运维脚本（`scripts/`，含 `scripts/legacy/` 早期手写调试工具）、
+跨仓库文档（`docs/`）、验证记录（`goal-evidence/`）。
 
+三个脚本的路径都由**脚本自身位置**推导（`$(dirname ...)` / `__dirname`），
+换机器或换目录不用改；`logs/`、`pids/`、`*.out`、本地数据快照均已 gitignore。
 
+### api-server 内部模块划分
 
+见 `free-proxy-hunter-api-server/internal/`：
 
+```
+upstream/       协议握手（HTTP CONNECT / SOCKS4a / SOCKS5）+ 半关闭安全转发
+gateway/        隧道网关入口（HTTP / SOCKS5）
+  access/       并发准入
+  credential/   凭据校验与账户快照
+  route/        条件池缓存 + 选池
+  session/      粘性会话
+  health/       上游健康记忆（hot-skip）
+  fee/          扣费适配
+pool/           唯一的「条件 → SQL」翻译
+poolcheck/      唯一的复验结果写回
+proxytest/      真假判据（nonce 回显，按协议分派）
+worker/prober/  api-server 自带周期复验
+```
+
+## 快速开始
+
+```bash
+./start.sh            # 启动全部服务（pm2）
+./manage.sh status    # 查看状态
+```
+
+## 使用隧道代理
+
+```bash
+KEY=<your-api-key>
+
+# 上线前自检（返回分配的出口 IP、余额、鉴权结果）
+curl -x "http://$KEY@127.0.0.1:53363" http://proxy.self/
+
+# 每次请求换 IP（HTTPS / CONNECT）
+curl -k -x "http://$KEY@127.0.0.1:53363" https://example.com/
+
+# 同一 IP 保持 5 分钟（登录 / 分页）
+curl -k -x "http://$KEY:session=job-1@127.0.0.1:53363" https://example.com/
+
+# 按条件筛选（写在密码位）
+curl -k -x "http://$KEY:country=CN&protocol=socks5@127.0.0.1:53363" https://example.com/
+
+# SOCKS5 入口（同一套条件语法）
+curl -k -x "socks5h://$KEY:country=CN@127.0.0.1:53364" https://example.com/
+```
+
+**注意**：条件必须写在**代理 URL 的密码位**或 `X-Proxy-*` 请求头；
+挂在目标 URL 的 query（`https://target?a=1&country=US`）**不会**被当成选池条件。
+
+## 文档
+
+- `docs/` — 架构与历史计划
+- `goal-evidence/` — 每轮改动的实测证据（推荐先看 `tunnel-gateway-audit-2026-11-29.md`）
