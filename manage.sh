@@ -149,24 +149,34 @@ status() {
 # 这类问题（2026-12-07 就踩过：配置里没写 health_port，端点在随机端口）。
 # 这里直接探测每个节点的 /healthz 与 api-server，非 2xx 即判为不健康。
 health() {
-    local api_port scanner_ports
+    local api_port scanner_ports fix fail=0
     api_port="${FPH_API_PORT:-53361}"
     scanner_ports="${FPH_SCANNER_PORTS:-2112 2113}"
-    local fail=0
+    # FPH_HEALTH_FIX=1：端点失败时自动重启对应 pm2 进程（供 cron 值守用）。
+    fix="${FPH_HEALTH_FIX:-0}"
 
-    printf "api-server :%s  " "$api_port"
     if curl -fsS -m 3 "http://127.0.0.1:${api_port}/health" >/dev/null 2>&1; then
-        echo "OK"
+        echo "api-server :${api_port}  OK"
     else
-        echo "FAIL"; fail=1
+        echo "api-server :${api_port}  FAIL"; fail=1
+        if [ "$fix" = "1" ]; then
+            log_warn "重启 api-server"; pm2 restart free-proxy-hunter-api-server >/dev/null 2>&1 || true
+        fi
     fi
 
+    # 健康端口 -> pm2 进程名。新增节点时在这里登记。
     for p in $scanner_ports; do
-        printf "scanner    :%s  " "$p"
         if curl -fsS -m 3 "http://127.0.0.1:${p}/healthz" >/dev/null 2>&1; then
-            echo "OK"
-        else
-            echo "FAIL（进程在但健康端点不可达，查 health_port 是否为 0）"; fail=1
+            echo "scanner    :${p}  OK"
+            continue
+        fi
+        echo "scanner    :${p}  FAIL（进程在但健康端点不可达，查 health_port 是否为 0）"
+        fail=1
+        if [ "$fix" = "1" ]; then
+            case "$p" in
+                2112) pm2 restart free-proxy-scanner >/dev/null 2>&1 || true ;;
+                2113) pm2 restart free-proxy-scanner-2 >/dev/null 2>&1 || true ;;
+            esac
         fi
     done
 
