@@ -20,7 +20,7 @@ PASS http://198.51.100.77:80  (TEST-NET-2 保留段，永不路由)
 
 ## 二、根因：透明代理在 TCP 层替我们转发
 
-扫描节点（001 192.168.1.<host> 与 002 192.168.1.90）都跑着 clash TUN：
+扫描节点（001 192.168.1.<host> 与 002 192.168.1.<gw2>）都跑着 clash TUN：
 
 ```
 $ ip rule show
@@ -74,7 +74,7 @@ sniffer 默认只嗅 80/443。实测 8080/3128/81/8000 都不被代答。库存�
 $ ip route get 192.0.2.1                          # 不绑源
 192.0.2.1 dev Meta table 2022 src 198.18.0.<tun>      # → TUN
 $ ip route get 192.0.2.1 from 192.168.1.<host>        # 绑源
-192.0.2.1 from 192.168.1.<host> via 192.168.1.1 dev enp5s0
+192.0.2.1 from 192.168.1.<host> via 192.168.1.<gw> dev enp5s0
 ```
 
 绑定源地址后路由查找走 main 表，SYN 真的发往候选，不再被 `iif lo lookup 2022`
