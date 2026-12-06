@@ -143,6 +143,37 @@ status() {
     pm2 status
 }
 
+# 健康巡检：进程在 ≠ 服务健康。
+#
+# pm2 status 只能告诉你进程没退出；它看不到「健康端点监听了 :0」「端点 404」
+# 这类问题（2026-12-07 就踩过：配置里没写 health_port，端点在随机端口）。
+# 这里直接探测每个节点的 /healthz 与 api-server，非 2xx 即判为不健康。
+health() {
+    local api_port scanner_ports
+    api_port="${FPH_API_PORT:-53361}"
+    scanner_ports="${FPH_SCANNER_PORTS:-2112 2113}"
+    local fail=0
+
+    printf "api-server :%s  " "$api_port"
+    if curl -fsS -m 3 "http://127.0.0.1:${api_port}/health" >/dev/null 2>&1; then
+        echo "OK"
+    else
+        echo "FAIL"; fail=1
+    fi
+
+    for p in $scanner_ports; do
+        printf "scanner    :%s  " "$p"
+        if curl -fsS -m 3 "http://127.0.0.1:${p}/healthz" >/dev/null 2>&1; then
+            echo "OK"
+        else
+            echo "FAIL（进程在但健康端点不可达，查 health_port 是否为 0）"; fail=1
+        fi
+    done
+
+    [ "$fail" -eq 0 ] && log_success "全部健康" || log_warn "存在不健康端点（退出码 1）"
+    return "$fail"
+}
+
 # 查看日志
 logs() {
     check_pm2
@@ -192,7 +223,8 @@ usage() {
     echo "  start         启动所有服务"
     echo "  stop          停止所有服务"
     echo "  restart       重启所有服务"
-    echo "  status        查看服务状态"
+    echo "  status        查看服务状态（pm2 进程）"
+    echo "  health        健康巡检（探测 api-server 与 scanner 的 /healthz）"
     echo "  logs          查看日志"
     echo "  monitor       打开监控面板"
     echo "  delete        删除所有服务"
@@ -230,6 +262,9 @@ case "${1:-}" in
         ;;
     status)
         status
+        ;;
+    health)
+        health
         ;;
     logs)
         logs
