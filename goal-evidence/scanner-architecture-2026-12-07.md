@@ -199,3 +199,16 @@ curl 经这几条 socks5 到 ip-api 只用 0.7-1.3s，说明代理本身没问�
 端到端：部署后 `:2112`（node1）与 `:2113`（node2）均返回完整 healthz。
 
 顺带：根仓库把历史误加进版本库的 `logs/*.log`、`pids/watchdog.pid` 移出跟踪。
+
+## 十三、第七轮：把健康巡检落成值守
+
+修好 `:0` 端点后紧接着发现它没被任何监控消费——所以这个缺陷才隐没了一个月。
+`start.sh` 里的 watchdog 体系已整体失效（服务迁到 pm2 后，全部 pid 文件都是死的），
+而 pm2 的 autorestart 只保证进程活着、看不到「进程在但端点死」。
+
+落地：
+- `manage.sh health`：探测 api-server `/health` 与各 scanner `/healthz`，非 2xx
+  返回退出码 1；`FPH_HEALTH_FIX=1` 时自动重启对应 pm2 进程。
+- 挂机 cron 每 10 分钟一次，日志进已忽略的 `logs/health-cron.log`。
+- 验证：全部正常返回 0；停掉一个节点返回 1（并且实测抓到一次两个节点都掉的
+  真实故障）。
