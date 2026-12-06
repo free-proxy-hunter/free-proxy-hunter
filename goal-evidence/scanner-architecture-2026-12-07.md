@@ -148,3 +148,34 @@ auto 任务（id 57840+）。僵尸元数据备份在
 验证：node2 启动后立即领取 `auto 184.178.172.0/24 socks4`（ID 57565），
 库内 `running=1 / claimed=1 / pending=279` 流转。此前该队列自 2026-11-12 起
 冻结 25 天。node2 配置备份为 `~/.fph-node2/run.sh.bak-20261207`。
+
+## 十一、第五轮：上报复验拒绝率 61.5% 的根因与修复
+
+用 scanner 的 `verify_proxies` 与 server 的 `/scanner/probe` 对**同一批** 15 条
+「已入库可用」代理交叉复验，发现系统性偏差：
+
+- scanner 判据：15/15 通过；
+- server 判据：9/15 通过（6 条拒，几乎全是 `i/o timeout`）。
+
+curl 经这几条 socks5 到 ip-api 只用 0.7-1.3s，说明代理本身没问题。
+
+两个根因：
+
+1. **回显站顺序按「本机直连快慢」排，把国内站放首位。** 而免费代理出口多在海外，
+   经它们到 `myip.ipip.net` 要 3.96s、到 `ident.me` 仅 1.1s（实测）。server
+   复验预算 8s，前两个国内站就吃掉大半。
+2. **`fetchEgress` 拿全部剩余预算。** 慢回显站把预算耗尽后，紧接着的
+   `verifyGeneralTarget`（决定性证据）只剩近乎 0 时间，被判「通用目标不可达」。
+
+修复：
+- `shared/ipcheck.EchoURLs` 按「海外可达性」重排（ident.me / ifconfig.me /
+  ipinfo 前置，国内站中段）；
+- `verifier/test.go` 新增 `egressPhaseCap = 4s`，给取回显设上限，保证通用目标验证有预算。
+
+效果（同一批 15 条）：server 判据 **9/15 → 12/15**；混合 20 条可用代理 14 通过。
+
+同时把回显站清单收敛为一份：scanner 的 `defaultEchoURLs` 改引用
+`shared/ipcheck.EchoURLs`；删除自造判据的 `cmd/restore`；arch-check 新增 §11
+「回显站清单只能有一份」（已注入验证）。
+
+生产部署后（重启 api-server + scanner 新二进制），下一轮上报的拒绝率见下方。
