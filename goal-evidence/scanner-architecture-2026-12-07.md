@@ -134,3 +134,17 @@ auto 任务（id 57840+）。僵尸元数据备份在
 `~/backups/free-proxy-hunter/stale_pending_20261207.txt`。
 
 补充：归档状态由 paused 改为 completed（paused 无语义），新增 task_retired 事件；库内 293 条 paused 残留已订正为 completed。
+
+## 十、第四轮：队列冻结的「消费侧」验证
+
+修完补充器之后确认任务仍未被领取：当前唯一的 scanner 是 `--cidr-tasks=false`
+的**纯发现型**节点，不消费 CIDR 任务，所以 280 条 pending 无人领是预期。
+把 `~/.fph-node2` 从「发现型（shard 1/3）」改为**任务型**
+（`--published-lists=false`）并启动为 `free-proxy-scanner-2`，形成双节点分工：
+
+- node1（shard 0/3，发现型）：公开列表发现；
+- node2（任务型）：消费服务端 CIDR 任务。
+
+验证：node2 启动后立即领取 `auto 184.178.172.0/24 socks4`（ID 57565），
+库内 `running=1 / claimed=1 / pending=279` 流转。此前该队列自 2026-11-12 起
+冻结 25 天。node2 配置备份为 `~/.fph-node2/run.sh.bak-20261207`。
