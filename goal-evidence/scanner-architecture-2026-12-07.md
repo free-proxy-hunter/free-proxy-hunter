@@ -132,3 +132,5 @@ paused（阈值 > replenishCoolDown 24h，只动 `auto ` 前缀，不碰人工�
 端到端：部署后补充器首次 tick 即归档 280 条僵尸（paused 13→293），并补出新
 auto 任务（id 57840+）。僵尸元数据备份在
 `~/backups/free-proxy-hunter/stale_pending_20261207.txt`。
+
+补充：归档状态由 paused 改为 completed（paused 无语义），新增 task_retired 事件；库内 293 条 paused 残留已订正为 completed。
