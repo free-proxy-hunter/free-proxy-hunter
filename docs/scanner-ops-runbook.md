@@ -50,13 +50,15 @@
 - **已修**：`retireStalePending` 把「从未领取且 >7 天」的 auto 任务归档为 completed
   （阈值须 > 冷却期 24h；用 `completed` 不用无语义的 `paused`）。
 
-### 5. 公共源网段只增不减，稀释算力
+### 5. 公共源网段只增不减（已整体退出 CIDR 盲扫）
 - **快查**：
   ```sql
   SELECT COUNT(*), SUM(fetched_at > NOW()-INTERVAL 7 DAY) FROM public_source_ranges WHERE enabled=1;
   ```
   比值很低（如 797/11997）即中招。
-- **已修**：只取 `fetched_at` 在 7 天内的段。
+- **已修**：整套移除——`allRanges` 不再纳入公共源段，`PublicSourceFetcher` 与
+  写入逻辑一并删除（写完没人读）。依据：CIDR 路径 17/17 可用代理全在公共源段内，
+  盲扫没发现任何列表之外的代理。`public_source_ranges` 表清空（已备份）。
 
 ### 6. 动态网段把孤点 /24 扩成整段扫
 - **快查**：

@@ -310,3 +310,7 @@ SELECT COUNT(*) FROM proxies p WHERE status='available' AND source='scan-cidr'
 （写完没人读、每 6 小时白拉 40 个源）。模型表保留（历史数据不破坏）。
 
 任务型节点现在的盲扫量大幅下降，扫的是「真有活代理的段」。
+
+补充：`public_source_ranges` 已无任何读方（web/api 都不展示），12038 行是纯历史
+沉积。备份到 `~/backups/free-proxy-hunter/public_source_ranges_20261207.sql` 后
+清空表（保留表结构，避免破坏性迁移）。
