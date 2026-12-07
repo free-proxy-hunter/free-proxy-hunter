@@ -249,3 +249,15 @@ CIDR 盲扫在当前环境 ROI 接近 0（近两天零新入账，`scan-cidr` �
 实现细节：把 IP 取回 Go 里分组，**不用 `SUBSTRING_INDEX`**——单测跑 sqlite
 时该 MySQL 函数不存在，SQL 会静默报错返回空（初版踩了这个坑，被测试抓住）。
 选择逻辑拆到 `dynamic_ranges.go`。
+
+## 十六、第十轮：轮转顺序改为动态段优先
+
+`allRanges` 顺序是 seedRanges → dynamic → public。`TaskReplenisher` 的游标
+按此顺序推进，于是几百个 10 月的历史静态段排在「此刻真有活代理的段」前面。
+实测 CIDR 路径近两天零产出，扫的就是这些历史段。
+
+改为动态段最前（同段有 available 代理 → 产出概率最高）、静态段居中、公共
+源段兜底。生产库高密度段实测：193.255.128(27)、184.178.172(14)、
+111.119.162(13)…。新增 `TestAllRangesDynamicFirst` 锁定顺序。
+
+顺带：`dynamicRanges` 用 Go 侧分组后，生产库实测 289 → 103 个动态段（-64%）。
