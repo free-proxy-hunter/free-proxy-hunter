@@ -756,3 +756,72 @@ internal/probe/
    「JSON 字段 → IP」正则或公网判定（§9）。
 8. 外部 keepalive 不得用 scanner 的 Validator/PostValidator 判活，也不得
    自建队列；只能 `ClaimDueProxies` + `/scanner/probe` + `/keepalive/report`（§10）。
+
+---
+
+## 二十、跨仓库协调复核（2026-12-07）
+
+本轮以「架构设计审查」为目标，按「门禁 → 库存 → 交付 → 发现」四条链路逐段复核，
+发现的真实缺陷与落地改动如下。
+
+### 1. 门禁失真两处（ADR-0003）
+
+| 问题 | 事实 | 处理 |
+|---|---|---|
+| `check.sh` 不带 `--strict` | 违规恒返回 0，超限文件一路通过 | 已改为 `--strict`（上一轮） |
+| 只查工作区、不查 index | scanner 仓库 index 里 12 个二进制 + 4 个 `.pid`（约 100MB，多为 Mac arm64） | 新增 arch-check §12（`git ls-files` + `file` 类型识别）；历史残留 12 个已 `git rm --cached` |
+
+### 2. 库存层：hot-skip 有一处缺口
+
+`pool.Picker` 的两条候选来源中，`Pick` 走了注入的 `SkipHot`，
+**`Sample` 没走**。`Sample` 正是网关「验证池枯竭 → 后台补货」的来源，
+于是刚失败过的上游会被立刻重新塞进补货队列，探测预算反复浪费在同一批抖动
+代理上。已补齐并加 2 个回归测试（含与 `ExcludeIPs` 同时生效的组合）。
+
+### 3. 判定层：死亡阈值三处各自硬编码
+
+`availability.DeadThreshold = 3` 是唯一领域规则，但：
+- `integrity` 自检与自动修复写死 `3`（`repairFailureThreshold`）；
+- `channel` 会话改绑阈值 `sessionRebindThreshold` 写死 `3`。
+参数只改一处就会产生「自检说没问题、保活已经判死」的分叉。两处已改引用
+`probe.DeadThreshold`（门面对外暴露的同一常量）。
+
+### 4. 发现层：端口启发式混入测试资产
+
+`isLikelyProxyService` 把 goat 靶场专用端口（9140-9153 等）与常见代理端口混在
+一个函数体内联 map 里，让「按端口猜」看起来像判据的一部分。已抽出
+`standardProxyPorts`（`proxy_ports.go`），只保留公开互联网上确有代理分布的端口；
+协议探针仍是唯一判据，未知类型才看端口。
+
+### 5. 测试环境的假失败：HTTP 400 被当成「goat 代理」
+
+精度用例的 `portOwnedByOther` 以「CONNECT 回 200/407/400 就算 goat」判定。
+本机 28081 被 nginx 占用时实测同样回 `400 Bad Request`，于是该端口不被跳过，
+探针把 nginx 判成 `http-proxy`，`Probe precision: 0/1` 恒失败——
+**这是测试判定缺陷，不是扫描器缺陷**。改为只认 200 或带 `Proxy-Authenticate`
+的 407。修后 goat 本机运行时：Probe 4/4、Validator 4/4。
+
+### 6. 参数解析三层并存
+
+`handler` 里同时存在手写 `parseInt`（`auth.go`）、`httpx.IntWithDefault`、
+`httpx.QueryInt`；`util` 里还有零调用的 `SplitCsv` 与 `ParseInt`，`handler/pool`
+里另有 `parseNum`（零调用）与 `parseIntOr`。已收敛：
+
+- 分页统一 `httpx.QueryInt`（自带上限钳制，替换 4 处 page/size + 删掉手工钳制）；
+- 主键统一 `util.PathID`（钳到 `1<<40`，垃圾值不进 SQL）；
+- 删 `parseInt` / `parseNum` / `util.SplitCsv`；`util` 加 `doc.go` 声明收录标准。
+
+### 验证
+
+```
+./scripts/arch-check.sh --strict      12 项全过（含新增 §12）
+scanner:  go build ./... + vet + go test -short ./...      全绿
+          goat 本机运行下精度用例 Probe 4/4、Validator 4/4
+api-server: go build ./... + vet + go test ./...           全绿
+```
+
+### 新增文档
+
+`docs/adr/0001-probe-module.md`、`0002-shared-in-assembly-repo.md`、
+`0003-gate-is-enforced.md`；`SCALING.md` §4.4/§5 与 `ARCHITECTURE.md` §3/§5/§6
+同步为当前事实。

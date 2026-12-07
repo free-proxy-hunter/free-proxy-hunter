@@ -22,8 +22,8 @@
 | `free-proxy-hunter-api-server` | 库存与交付：数据模型、池规则、隧道网关、计费、对外 API | 怎么发现代理 |
 | `free-proxy-hunter-webpage` | 展示与操作 | 任何业务判断（都经 API） |
 | `goat-server` | 靶场：真假代理对照环境 | 生产逻辑 |
-| `free-proxy-hunter/`（本仓库） | 装配：部署脚本、跨仓库文档、验证记录 | 任何业务代码 |
-| **`free-proxy-shared`（新增）** | 跨仓库共用的底层能力（见 §3） | 任何业务逻辑 |
+| `free-proxy-hunter/`（本仓库） | 装配：部署脚本、跨仓库文档、验证记录、**`shared/` 共享库** | 任何产品业务代码 |
+| **`shared/`**（装配仓库内的独立 module） | 跨仓库共用的底层能力（`netdirect` / `ipcheck`，见 §3） | 任何业务逻辑 |
 
 **判定标准**：一个改动只属于某个仓库时，不碰公共库；一个改动需要两个仓库同时
 修改才能上线时，说明它原本该在公共库或应该合并——**先解决归属，再写代码**。
@@ -72,25 +72,27 @@ internal/platform 平台：日志、配置、工具（无业务语义）
 
 ---
 
-## 3. 共享库 `free-proxy-shared`
+## 3. 共享库 `shared/`
 
-这是本轮新增的仓库。**只有满足以下全部条件才放进去**：
+跨仓库共用的无业务语义能力放在装配仓库内的 `shared/`（独立 go module）。
+取舍见 `docs/adr/0002-shared-in-assembly-repo.md`。**只有满足以下全部条件才放进去**：
 
 1. 至少 **2 个仓库**在用（或确定马上会用）；
 2. 不含任何业务语义（不知道「代理」「池」「扫描任务」是什么）；
 3. 有独立测试，且 API 稳定（改动要 bump 版本）。
 
-当前应下沉的内容：
+当前内容：
 
-| 包 | 内容 | 现有副本 |
+| 包 | 内容 | 收敛的重复 |
 |---|---|---|
 | `shared/netdirect` | 绕 TUN 的源地址绑定拨号 | scanner + api-server 各一份 201 行，**完全相同** |
-| `shared/upstream` | HTTP CONNECT / SOCKS4a / SOCKS5 握手 + 半关闭转发 | api-server；scanner 的握手逻辑应逐步收敛到这里 |
+| `shared/ipcheck` | 从回显响应提取出口 IP + 回显站清单 | scanner 与 api-server 各一份，且已漂移（形态校验/内网排除不一致） |
 
-使用方式：Go module `github.com/free-proxy-hunter/free-proxy-shared`，各仓库用
-`replace` 指向本地路径开发，发布后用 tag 版本。
+使用方式：Go module `github.com/free-proxy-hunter/free-proxy-shared`，两个子仓库用
+`replace` 指向 `../shared`，根 `go.work` 把三者放进同一 workspace（开发期零同步成本）。
 
 > **禁止**：把「以后可能两个仓库都用」的东西提前塞进来。等第二个真实调用方出现再搬。
+> 反过来，**同一能力出现第二份时必须下沉**——两份一旦分叉就是 bug 温床。
 
 ---
 
@@ -118,20 +120,27 @@ HTTP 路由集中在 `router/routes_*.go`；请求/响应结构体集中在 `han
 | 静态检查 | `go vet ./...` | 0 告警 |
 | 测试 | `go test ./...` | 0 失败 |
 | 前端构建 | `npm run build` | 0 错误 |
-| 文件规模 | 见 §2.2 | 无超限 |
-| 重复实现 | 人工/脚本审查 | 0 新增 |
+| 文件规模 | `./scripts/arch-check.sh --strict` | 无超限（违规即失败） |
+| 重复实现 | `./scripts/arch-check.sh --strict` | 0 新增 |
+| 版本库卫生 | `./scripts/arch-check.sh --strict` §12 | 无二进制/pid |
 
 **新增功能必须带测试**。修 bug 必须带回归测试（先在测试里复现，再修）。
+
+> 门禁只有在 `--strict` 下才真正拦人：不带参数时 arch-check 只打印清单、
+> 恒返回 0（2026-12-07 踩过，见 `docs/adr/0003-gate-is-enforced.md`）。
 
 ---
 
 ## 6. 已知的历史债（按优先级清理）
 
-1. **`scanner/internal/scanner` 根目录 43 个文件**混装编排/任务/源/队列 → 按职责拆子包。
-2. **`netdirect` 跨仓库重复** → 下沉 `free-proxy-shared`（本轮已做）。
-3. **webpage 超大页面组件**（`ProxyPool.tsx` 927 行等）→ 页面只做编排，逻辑抽 hook/组件。
+1. ~~**`scanner/internal/scanner` 根目录 43 个文件**混装编排/任务/源/队列~~ →
+   已收敛到 13 个生产文件，门面职责见 `internal/scanner/doc.go`。
+2. ~~**`netdirect` 跨仓库重复**~~ → 已下沉 `shared/netdirect`（ADR-0002）。
+3. **webpage 超大页面组件**（`ProxyPool.tsx` 1046 行等）→ 页面只做编排，逻辑抽 hook/组件。
 4. **`handler` 27 个文件**已按领域拆开，但部分 handler 仍含业务计算 → 逐步下沉到 domain。
-5. `scanner` 直接连库（若存在）→ 改为 API 调用。
+5. ~~`scanner` 直接连库~~ → 已核实无 `gorm` / `database/sql` 引用，全部走 HTTP API。
+6. **`internal/util` 只保留 `ParseInt` / `PathID` 两个解析函数**，收录标准见
+   包内 `doc.go`；不要再往它塞业务工具。
 
 ---
 

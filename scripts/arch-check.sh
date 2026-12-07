@@ -170,6 +170,27 @@ for repo in free-proxy-scanner free-proxy-hunter-api-server; do
   done < <(find "$repo" -name '*.go' ! -name '*_test.go' 2>/dev/null)
 done
 
+echo "== 12. 子仓库不得跟踪二进制/调试残留（构建产物、pid、dump）=="
+# 为什么需要这条：scanner 仓库历史上提交过 14 个二进制（Mac arm64 / Linux
+# 可执行文件，合计 ~100MB），以及 4 个 .pid 文件。它们与源码混在一起，
+# 令 git ls-files / 仓库体积 / 审计都失真；而 .gitignore 只挡住「新产生的」，
+# 挡不住「已经进了 index 的」——只能靠门禁对 index 做检查。
+# 判据：文件类型含 ELF/Mach-O/PE，或扩展名属于 .pid/.dump/core，且未被 ignore。
+for repo in $REPOS; do
+  [ -d "$repo" ] || continue
+  [ -d "$repo/.git" ] || [ -f "$repo/.git" ] || continue
+  while read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      *.pid|*.dump|core) echo "  $repo/$f（进程/调试残留不应入库）"; say_list; continue ;;
+    esac
+    kind=$(file -b "$repo/$f" 2>/dev/null)
+    case "$kind" in
+      ELF*|Mach-O*|PE32*) echo "  $repo/$f（构建产物不应入库：$kind）"; say_list ;;
+    esac
+  done < <(cd "$repo" && git ls-files 2>/dev/null)
+done
+
 echo
 if [ "$FOUND" -eq 0 ]; then
   echo "✅ 无违规。"

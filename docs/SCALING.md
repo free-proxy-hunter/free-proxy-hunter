@@ -68,7 +68,8 @@ app/       用例编排（HTTP handler 实际属于这层）
 
 ### 1. 依赖单向
 高层 → 低层单向；**同层之间只通过接口**。`domain` 永远不 import `infra`。
-违反检测：`arch-check.sh` 第 5 项（规划中）+ CI。
+违反检测：`arch-check.sh` 第 5/6 项 + CI。`domain` 不得 import gorm/gin，
+也不得 import 除标准库外的任何包（§6 项）。
 
 ### 2. 能力唯一
 同一能力（条件→SQL、复验判据、协议握手）**全项目只有一份**。
@@ -111,6 +112,8 @@ go mod graph | grep cycle             # 环检测
 - `ARCHITECTURE.md` 是**规则**（改了要改文件）；
 - 每个包有 `doc.go` 或文件头注释说明职责与「不该放什么」；
 - 关键决策记录在 `docs/adr/`（Architecture Decision Record，一页一篇）。
+  已有：`0001-probe-module`（探活一域多包）、`0002-shared-in-assembly-repo`
+  （共享库放装配仓库）、`0003-gate-is-enforced`（门禁违规即失败）。
 
 ### 4.5 新人/新会话上手路径
 `README.md` → `ARCHITECTURE.md` §7 落位速查表 → 目标包的 `doc.go`。
@@ -122,17 +125,18 @@ go mod graph | grep cycle             # 环检测
 
 | # | 动作 | 现状 | 目标 |
 |---|---|---|---|
-| 1 | 单文件 ≤ 400 行 | 2 处超限 | 0 |
-| 2 | 单包 ≤ 15 文件 | 4 处超限 | 0 |
-| 3 | 跨仓库重复 | 0（netdirect 已下沉） | 保持 0 |
-| 4 | `handler` 业务逻辑下沉 `domain` | 未开始 | 阶段 1 |
-| 5 | 契约仓库 `free-proxy-contracts` | 不存在 | 阶段 3 |
-| 6 | `shared` 独立仓库 + 版本化 | 在装配仓库内（本地 replace） | 阶段 3 |
-| 7 | CI 门禁 | 无 | 立刻 |
-| 8 | `docs/adr/` | 无 | 立刻 |
+| 1 | 单文件 ≤ 400 行 | 0 处超限 | 保持 0 |
+| 2 | 单包 ≤ 15 文件 | 0 处超限 | 保持 0 |
+| 3 | 跨仓库重复 | 0（netdirect/ipcheck 已下沉） | 保持 0 |
+| 4 | `handler` 业务计算下沉 `domain` | 部分（availability/probe 已独立） | 阶段 1 持续推进 |
+| 5 | 契约仓库 `free-proxy-contracts` | 不存在（阶段 3 才需要） | 触发时再建 |
+| 6 | `shared` 独立仓库 + 版本化 | 在装配仓库内（本地 replace，见 ADR-0002） | 需要独立发布时再拆 |
+| 7 | CI 门禁 | 本地 `scripts/check.sh`（含 arch-check --strict） | 维持；无远端 CI 时靠本地 + 值守 |
+| 8 | `docs/adr/` | ✅ 已建（0001/0002/0003） | 每个跨仓库决策一篇 |
+| 9 | 二进制/调试残留入库 | ✅ arch-check §12 拦截，历史残留已清 | 保持 0 |
 
 > 顺序很重要：**先把规则和门禁立起来，再谈拆仓库**。
-> 没有门禁的拆分，半年后又会长回原样。
+> 没有门禁的拆分，半年后又会长回原样（ADR-0003 是这条原则的落地记录）。
 
 ---
 
