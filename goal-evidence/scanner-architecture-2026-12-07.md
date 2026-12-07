@@ -291,3 +291,22 @@ free-proxy-hunter-api-server restarts=0 uptime≈2139s online
 
 修复前 node1/node2 曾累积 29/32 次重启；修复后连续运行无重启。
 产出侧：scan-list 可用数 262 → 509（约一小时），队列 pending 110 在流动。
+
+## 十八、第十二轮：公共源段退出 CIDR 盲扫（决定性数据）
+
+**决定性证据**：
+```sql
+-- CIDR 路径的全部可用代理，100% 落在公共源网段内
+SELECT COUNT(*) FROM proxies p WHERE status='available' AND source='scan-cidr'
+  AND EXISTS(SELECT 1 FROM public_source_ranges r
+    WHERE r.c_id_r=CONCAT(SUBSTRING_INDEX(p.ip,'.',3),'.0/24') AND r.enabled=1);
+-- → 17 / 17
+```
+即 **CIDR 盲扫没有发现任何公开列表之外的代理**。而公共源段有 8706 个 /24，
+全排进盲扫是 8706×254×14 端口的天文数字。
+
+改动：`allRanges` 只保留动态段（同段 ≥2 活代理）+ 历史种子段；删除
+`publicSourceRangesFromDB` 与整套 `PublicSourceFetcher`/`GitHubRawSource`
+（写完没人读、每 6 小时白拉 40 个源）。模型表保留（历史数据不破坏）。
+
+任务型节点现在的盲扫量大幅下降，扫的是「真有活代理的段」。
