@@ -12,8 +12,10 @@
 #
 # ## 做法
 #
-# 一个极小的监督循环：进程不在就拉起、在就不动。状态只看 `kill -0 <pid>`，
-# 不依赖 pm2 的 pidusage/内存采样。日志与 pid 落在 logs/ 与 pids/（均已 ignore）。
+# 一个极小的监督循环：**存活以健康端点为准**（`curl :21xx/healthz` 2xx）。
+# 端点通就不动；不通且进程在则给一轮宽限；不通且进程不在才清端口并拉起。
+# 不依赖 pm2 的 pidusage/内存采样，也绕开了 pid/setsid/ps 的全部不确定性。
+# 日志与 pid 落在 logs/ 与 pids/（均已 ignore）。
 #
 # 用法：
 #   scripts/scanner-supervisor.sh start     # 后台常驻（幂等）
@@ -30,14 +32,56 @@ SUP_PID="$PID_DIR/scanner-supervisor.pid"
 mkdir -p "$LOG_DIR" "$PID_DIR"
 
 # 节点清单（与 ecosystem.config.js 的 free-proxy-scanner、~/.fph-node2/run.sh 对应）
+# 格式：名字|工作目录|命令|健康端口
 nodes() {
   cat <<EOF
-free-proxy-scanner|$ROOT/free-proxy-scanner|./free-proxy-scanner scan --cidr-tasks=false --shard 0/3
-free-proxy-scanner-2|$ROOT/free-proxy-scanner|/home/cc11001100/.fph-node2/run.sh
+free-proxy-scanner|$ROOT/free-proxy-scanner|./free-proxy-scanner scan --cidr-tasks=false --shard 0/3|2112
+free-proxy-scanner-2|$ROOT/free-proxy-scanner|/home/cc11001100/.fph-node2/run.sh|2113
 EOF
 }
 
 node_pidfile() { echo "$PID_DIR/$1.pid"; }
+
+# port_ok 探测节点健康端点。**这是存活的主判据**（比 pid 可靠）：
+#   - pid 文件 / ps 命令行都会因 setsid、ps 权限、pid 复用出错；
+#   - 而「端点在监听且返回 2xx」只可能由真正初始化完成的节点提供。
+# 节点启动失败时会打 `健康检查服务启动失败: listen tcp :21xx: bind: already in use`
+# 并退出——那时端口通常被上一轮没死透的残留进程占用。
+port_ok() {
+  local port="$1"
+  curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1
+}
+
+# kill_port_owner 结束占用指定端口的**本仓库** scanner 进程（只匹配本项目路径）。
+# 「bind: already in use」是拉起风暴的直接触发点：上一轮进程仍在优雅退出、
+# 端口还占用时，新一轮启动立刻失败 → 监督器判定不在 → 再拉，环环相扣。
+# 这里确保端口空闲后再启动，切断循环。
+kill_port_owner() {
+  local port="$1"
+  local pids
+  pids=$(ss -ltnp 2>/dev/null | awk -v p=":${port}" '$4 ~ p {print $NF}' \
+    | grep -oE 'pid=[0-9]+' | cut -d= -f2)
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do
+    local cmdline; cmdline=$(ps -p "$pid" -o args= 2>/dev/null)
+    case "$cmdline" in
+      *"$ROOT/free-proxy-scanner"*|*"./free-proxy-scanner"*)
+        kill "$pid" 2>/dev/null || true ;;
+    esac
+  done
+  # 给优雅退出一点时间，仍未释放就 SIGKILL。
+  local i
+  for i in 1 2 3 4 5; do
+    ss -ltn 2>/dev/null | awk -v p=":${port}" '$4 ~ p {exit 1}' || return 0
+    sleep 1
+  done
+  for pid in $pids; do
+    local cmdline; cmdline=$(ps -p "$pid" -o args= 2>/dev/null)
+    case "$cmdline" in
+      *"free-proxy-scanner"*) kill -9 "$pid" 2>/dev/null || true ;;
+    esac
+  done
+}
 
 # node_alive 判断节点是否在跑。
 #
@@ -81,6 +125,17 @@ node_alive() {
   return 0                       # 取不到命令行：保留，不判死
 }
 
+# refresh_pidfile 用端口占用者的真实 pid 刷新 pid 文件（status 展示用）。
+refresh_pidfile() {
+  local name="$1" port="$2" pf; pf=$(node_pidfile "$name")
+  local pid
+  pid=$(ss -ltnp 2>/dev/null | awk -v p=":${port}" '$4 ~ p {print $NF}' \
+    | grep -oE 'pid=[0-9]+' | cut -d= -f2 | head -1)
+  [ -n "$pid" ] || return 0
+  if [ -f "$pf" ] && [ "$(cat "$pf" 2>/dev/null)" = "$pid" ]; then return 0; fi
+  echo "$pid" > "$pf"
+}
+
 start_node() {
   local name="$1" cwd="$2" cmd="$3"
   local log="$LOG_DIR/$name.log"
@@ -112,9 +167,22 @@ start_node() {
 
 # supervise_once 检查一轮：哪个节点不在就拉起。可被 cron / 循环调用。
 supervise_once() {
-  while IFS='|' read -r name cwd cmd; do
+  while IFS='|' read -r name cwd cmd port; do
     [ -n "$name" ] || continue
-    if node_alive "$name"; then continue; fi
+    # 存活主判据 = 健康端点。端点通就不动，完全绕开 pid/ps 的不确定性。
+    if port_ok "$port"; then
+      # 端口通但 pid 文件可能陈旧：顺手刷新为当前占用者，保持 status 可读。
+      refresh_pidfile "$name" "$port"
+      continue
+    fi
+    # 端点不通：可能进程已死，也可能正被上一轮残留占用端口（bind 失败）。
+    # 先清端口占用者，再拉起，避免「启动失败→再拉」的自激循环。
+    if node_alive "$name"; then
+      # pid 存活但端点迟迟不通：给一轮宽限（可能是刚启动还在初始化）。
+      echo "$(date '+%F %T') 节点 $name 进程在但端点未就绪，本轮等待"
+      continue
+    fi
+    kill_port_owner "$port"
     echo "$(date '+%F %T') 节点 $name 不在，拉起"
     start_node "$name" "$cwd" "$cmd"
   done < <(nodes)
@@ -141,7 +209,7 @@ case "${1:-}" in
     rm -f "$SUP_PID"
     # 父循环 pid 是 bash -c 包一层的 pid，只杀它会留下孤儿循环：按命令行兜底再清一次。
     pkill -f "scanner-supervisor.sh' once" 2>/dev/null || true
-    while IFS='|' read -r name _ _; do
+    while IFS='|' read -r name _ _ _; do
       [ -n "$name" ] || continue
       pf=$(node_pidfile "$name")
       if [ -f "$pf" ]; then
@@ -154,10 +222,10 @@ case "${1:-}" in
     pkill -f "$ROOT/free-proxy-scanner ./free-proxy-scanner" 2>/dev/null || true
     ;;
   status)
-    while IFS='|' read -r name _ _; do
+    while IFS='|' read -r name _ _ port; do
       [ -n "$name" ] || continue
-      if node_alive "$name"; then echo "  $name  OK (pid $(cat "$(node_pidfile "$name")"))"
-      else echo "  $name  DOWN"; fi
+      if port_ok "$port"; then echo "  $name  OK (:${port} healthy, pid $(cat "$(node_pidfile "$name")" 2>/dev/null || echo '?'))"
+      else echo "  $name  DOWN (:${port} unreachable)"; fi
     done < <(nodes)
     [ -f "$SUP_PID" ] && kill -0 "$(cat "$SUP_PID")" 2>/dev/null && echo "监督器 OK (pid $(cat "$SUP_PID"))" || echo "监督器 DOWN"
     ;;
