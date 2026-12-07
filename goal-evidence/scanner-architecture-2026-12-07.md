@@ -261,3 +261,18 @@ CIDR 盲扫在当前环境 ROI 接近 0（近两天零新入账，`scan-cidr` �
 111.119.162(13)…。新增 `TestAllRangesDynamicFirst` 锁定顺序。
 
 顺带：`dynamicRanges` 用 Go 侧分组后，生产库实测 289 → 103 个动态段（-64%）。
+
+## 十七、第十一轮：SIGTERM 后反复重启重扫
+
+反复部署时发现 scanner 在 12:31、12:40 各连启 3-4 次（重启计数涨到 29/32）。
+根因链：`scanCandidates` 用 `taskPool.WaitForCompletion()` 无条件等全部候选
+扫完（一轮约 20 分钟），不监听 ctx → pm2 的 `kill_timeout: 10000` 到点 SIGKILL
+→ `stop_exit_codes: [0,1]` 又把它当正常退出 → 反复拉起 → 每轮从头重扫。
+
+修复两处：
+1. `waitDone(tp, ctx)`：可取消的等待，ctx 取消即中止本轮并记录剩余候选数。
+2. 退出兜底从 30s 下调到 8s——必须小于 pm2 的 kill_timeout(10s)，否则受限
+   进程还在「优雅等待」就被硬杀，reporter 缓冲来不及落盘。
+
+实测：`pm2 stop` 从原来撑满 10s 被 SIGKILL，降到 **1.8s** 优雅退出，日志出现
+「收到取消信号，中止本轮公开列表扫描」。新增 2 个回归测试。
