@@ -280,3 +280,14 @@ CIDR 盲扫在当前环境 ROI 接近 0（近两天零新入账，`scan-cidr` �
 补充：聚合阶段原先也不查 ctx（SIGTERM 后仍「聚合完成→分片→开始扫描」才被拦住），
 已在聚合后加 `ctx.Err()` 检查。实测 stop 从 10s（SIGKILL）→ 1.9s 干净退出，
 日志直接「中止本轮公开列表扫描」，无空跑。
+
+### 稳定性验证（修复后 8 分钟）
+
+```
+free-proxy-scanner    restarts=0  uptime≈456s  online
+free-proxy-scanner-2  restarts=0  uptime≈518s  online
+free-proxy-hunter-api-server restarts=0 uptime≈2139s online
+```
+
+修复前 node1/node2 曾累积 29/32 次重启；修复后连续运行无重启。
+产出侧：scan-list 可用数 262 → 509（约一小时），队列 pending 110 在流动。
