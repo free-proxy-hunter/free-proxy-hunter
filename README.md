@@ -30,18 +30,25 @@
 
 ```
 upstream/       协议握手（HTTP CONNECT / SOCKS4a / SOCKS5）+ 半关闭安全转发
-gateway/        隧道网关入口（HTTP / SOCKS5）
+channel/        渠道代理（对外交付入口：HTTP / SOCKS5 / 提取）
   access/       并发准入
   credential/   凭据校验与账户快照
-  route/        条件池缓存 + 选池
-  session/      粘性会话
+  session/      粘性会话租约
   health/       上游健康记忆（hot-skip）
   fee/          扣费适配
-pool/           唯一的「条件 → SQL」翻译
-poolcheck/      唯一的复验结果写回
-proxytest/      真假判据（nonce 回显，按协议分派）
-worker/prober/  api-server 自带周期复验
+pool/           唯一的「条件 → SQL」翻译 + 选池（filter/picker/resolver）
+probe/          探活（唯一模块，见 docs/ARCHITECTURE-MAP.md §十九）
+  availability/ 纯规则：判死/复活/评分/退避（零依赖）
+  check/        复验结果写回（唯一）
+  verifier/     真假判据（nonce 回显 + 通用目标可达）
+  batch/        批量探测（唯一并发骨架）
+  scheduler/    周期调度
+fixedproxy/     客户托管固定代理（独立表 + 优先派发 + 按天计费）
+worker/         周期作业（复验调度、进出池规则、保留期清理等）
 ```
+
+> 目录名与 `docs/ARCHITECTURE.md` §7 落位表一一对应；`gateway/`、`poolcheck/`、
+> `proxytest/` 是 2026-12-04 前的旧名，已分别改为 `channel/` 与 `probe/{check,verifier}`。
 
 ## 快速开始
 

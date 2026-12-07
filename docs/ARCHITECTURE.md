@@ -150,14 +150,18 @@ HTTP 路由集中在 `router/routes_*.go`；请求/响应结构体集中在 `han
 
 | 你要做的事 | 放哪 |
 |---|---|
-| 新的协议探测/握手 | `shared/upstream`（跨仓库）或对应仓库 `infra/` |
+| 新的协议探测/握手 | `api-server/internal/upstream`；两端都要用的下沉 `shared/` |
 | 新的选池条件 | `api-server/internal/pool`（唯一翻译层） |
-| 新的复验判据 | `api-server/internal/proxytest` |
+| 新的复验判据 | `api-server/internal/probe/verifier` |
+| 新的判死/复活规则 | `api-server/internal/probe/availability`（零依赖纯规则） |
 | 新的对外接口 | `api-server/internal/router/routes_*.go` + `handler/<领域>_*.go` |
-| 新的周期作业 | `api-server/internal/worker/<作业名>/` |
+| 新的周期作业 | `api-server/internal/worker/<作业名>.go` |
 | 新的扫描策略 | `scanner/internal/scanner/<策略名>/` |
 | 新的管理页面 | `webpage/src/pages/<领域>/`，逻辑进 `src/hooks/` |
 | 部署/运维脚本 | 本仓库 `scripts/` |
 
 > 表里没有的，先判断它属于「领域规则 / 基础设施 / 平台工具 / 用例编排」，
 > 再按 §2.1 落位。**不要新建含糊的 `utils` / `common` / `helpers` 包。**
+>
+> 旧名对照（2026-12-04 起不再使用）：`gateway/`→`channel/`、
+> `poolcheck/`→`probe/check`、`proxytest/`→`probe/verifier`、`worker/prober/`→`probe/scheduler`。
