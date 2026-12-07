@@ -314,3 +314,16 @@ SELECT COUNT(*) FROM proxies p WHERE status='available' AND source='scan-cidr'
 补充：`public_source_ranges` 已无任何读方（web/api 都不展示），12038 行是纯历史
 沉积。备份到 `~/backups/free-proxy-hunter/public_source_ranges_20261207.sql` 后
 清空表（保留表结构，避免破坏性迁移）。
+
+## 十九、第十三轮：scan_tasks 无清理 + ROI 工具
+
+`scan_tasks` 从未被 retention 覆盖：completed 累计 27440 条（最早 10-11），
+而补充器每 30s 就可能新建任务。这些记录拖慢冷却去重查询与备份。
+
+新增 `purgeCompletedTasks`（沿用分批删除，只删 completed 且超保留期，
+pending/running 一个不碰）；保留期定 30 天（任务只是「近期扫过哪些网段」
+的排查依据）。部署后实测 completed 27440 → 4978（约 8 分钟），最早记录
+变成 30 天前，符合保留期。
+
+同时把早先写的 `scripts/source-roi.sh` 纳入版本库——直接对比两条路径：
+今日实测 scan-list 近 7 天新增 148（92 可用），scan-cidr 新增 39（1 可用）。
