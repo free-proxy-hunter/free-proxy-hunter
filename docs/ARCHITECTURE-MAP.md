@@ -877,9 +877,67 @@ pm2 `max_restarts=5` 在重启窗口内打满 → 两节点同时 `errored`、�
 4xx 立即返回。实测：api-server 停机期间启动 scanner，17:09:30 启动失败后
 重试，17:09:37 `Scanner注册成功`——不再退出。
 
-### 11. 门禁自身的 bug：管道子 shell 丢失违规标记
+### 15. 门禁自身的 bug：管道子 shell 丢失违规标记
 
 §14 首次实现用 `node ... | while read`，失败标记写在子 shell 里，父 shell 的
 `FOUND` 恒 0，于是「打印违规 + ✅ 通过」并存。改用进程替换后注入验证：
 `clean=0 / injected=1 / restored=0`。ADR-0003 已加铁律：新增检查项必须实测
 退出码，不能只看打印。
+
+### 12. pm2 托管扫描节点的事故与退出（2026-12-07 深度复盘）
+
+**现象**：扫描节点每几分钟被停一次，`pm2 list` 显示 `stopped`（有时 `errored`），
+`/healthz` 同时不可达；`pm2 restart` 之后 30~90 秒内又停。
+
+**证据链**（`~/.pm2/pm2.log`）：
+
+```
+18:19:32 App [free-proxy-scanner:31] exited with code [0] via signal [SIGINT]
+18:21:25 error: TypeError: One of the pids provided is invalid
+18:21:25 log:  Stopping app:free-proxy-scanner id:31
+18:25:28 error: TypeError: One of the pids provided is invalid
+18:25:28 log:  Stopping app:free-proxy-scanner id:31
+18:35:13 log:  Stopping app:free-proxy-scanner id:33     ← pid=3019475 实际是 scanner-2 的
+```
+
+日志里累积 **11,315** 条 `pidusage: One of the pids provided is invalid`、
+**2,770** 条 `failed to kill - retrying`。同一污染也波及本机其它项目的进程
+（`paimian-backend` 被反复 SIGINT）。
+
+**根因（两层）**：
+
+1. **pm2 v7 daemon 状态损坏**：daemon 已连续运行 13.5 小时，其间反复
+   `pm2 delete` / `pm2 start` 同一组名字前缀相同的进程（`free-proxy-scanner`
+   与 `free-proxy-scanner-2`），daemon 的 pid 跟踪表把 id:33 的 pid 记成了
+   3019475（实际属于 scanner-2），随后按错误 pid 发 `Stopping app`。这是
+   daemon 级问题，**不该由本仓库靠反复 pm2 操作去对抗**。
+2. **健康巡检的自激循环**（本仓库自己的问题）：`manage.sh health` 任意端点失败
+   就立刻 `pm2 restart`；重启窗口里端点必然不可达，cron 每 10 分钟又当新故障
+   再重启 → 节点永远起不来。
+
+**处置**：
+
+| 项 | 动作 |
+|---|---|
+| 扫描节点托管 | 退出 pm2，改由 `scripts/scanner-supervisor.sh`（`setsid` + pid 文件 + 15s 轮询）独立监督；`ecosystem.config.js` 不再包含 scanner |
+| `manage.sh health` 自动修复 | 连续两次确认才算故障；同进程 30 分钟冷却；重启后等 30s 复验、失败只告警不二次重启；扫描节点改调 supervisor 的 `once` |
+| 门禁 | arch-check §14b：ecosystem 不得托管 scanner（避免两套托管抢节点）、supervisor 引用的二进制必须存在；§14 增加「禁止 `stop_exit_codes`」 |
+
+**验证**：supervisor 托管后，4 分钟窗口内 pid 不变、拉起计数 0 增长、
+`healthz` 全程 200，`pm2 list` 中不再有 scanner。
+
+### 12.1 supervisor 自身的两个坑（一并封存）
+
+写监督器时连踩两坑，都不是「代码逻辑错」而是**进程语义错**：
+
+| 坑 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| `setsid` 会 fork | 每 15s 判定「不在」并拉起，4 分钟 50~80 次拉起风暴 | `setsid` 发现自己不是进程组 leader 时 **fork 子进程后立即返回**，`$!` 记下的是已退出的包装进程 pid | 改用 `nohup`（exec 不 fork），`$!` 即节点进程本身 |
+| `ps -o args` 取空 | 活着的节点被判死 | `setsid`/脱离会话的子进程上 `ps` 偶发取不到命令行；「取不到」被误当成「不在」 | 命令行比对只用于**证伪**（明确不匹配才判死），取空时保留 |
+
+两条都写进脚本注释，避免下一个人重新踩。
+
+
+**遗留**：pm2 daemon 的 pid 污染仍影响同一台机器上的其它项目，需要一次
+`pm2 kill` + `pm2 resurrect` 才能彻底清掉，但那会重启所有其它会话的进程，
+**不在本仓库范围内**，留给该机运维决定。

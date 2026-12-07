@@ -211,6 +211,29 @@ for repo in $REPOS; do
   done < <(cd "$repo" && git ls-files -s 2>/dev/null | awk '$1=="160000"')
 done
 
+echo "== 14b. 扫描节点的托管方式必须唯一（要么 pm2，要么 supervisor）=="
+# scanner 曾由 pm2 托管、也由 supervisor 托管，两边都会拉起 → 同一端口被抢，
+# 且 pm2 daemon 的 pid 污染会把节点反复停掉。判据：ecosystem 里不得出现
+# 扫描节点；如果 supervisor 存在，它引用的命令文件必须存在。
+if [ -f scripts/scanner-supervisor.sh ]; then
+  if grep -q "name: 'free-proxy-scanner" ecosystem.config.js 2>/dev/null; then
+    echo "  ecosystem.config.js 仍托管 free-proxy-scanner，会与 supervisor 抢节点"; say_list
+  fi
+  # 从节点清单里取 "相对 $ROOT/free-proxy-scanner 目录的二进制名"（首 token）。
+  while read -r bin; do
+    [ -n "$bin" ] || continue
+    bin="${bin#./}"        # 去掉 ./ 前缀：清单里写的是 ./free-proxy-scanner
+    case "$bin" in
+      /*|*/*) continue ;;  # 绝对路径 / 外部脚本（如 ~/.fph-node2/run.sh）由运维自备
+      *.sh) continue ;;
+    esac
+    if [ ! -x "free-proxy-scanner/$bin" ]; then
+      echo "  supervisor 引用的 $bin 不存在或不可执行（先跑 ./manage.sh build:scanner）"; say_list
+    fi
+  done < <(grep -oE '\|\$ROOT/free-proxy-scanner\|[^|]+' scripts/scanner-supervisor.sh 2>/dev/null \
+             | sed -E 's/.*\|(\S+).*/\1/' | sort -u)
+fi
+
 echo "== 14. 部署脚本与 pm2 配置必须一致（构建产物名 / 进程名）=="
 # 2026-12-07 实测两处不一致：
 #   1. manage.sh build:scanner 输出 `scanner`，而 pm2 加载 `./free-proxy-scanner`
@@ -240,6 +263,17 @@ if [ -f ecosystem.config.js ] && [ -f manage.sh ]; then
     fi
     if ! grep -q -- "$name" manage.sh 2>/dev/null; then
       echo "  ecosystem name=$name，但 manage.sh 未引用该进程名（health 修复会重启错对象）"; say_list
+    fi
+    # stop_exit_codes 会让「优雅退出（exit 0）」被 pm2 当成主动停止、不再拉起。
+    # 本项目的 scanner 正是 SIGTERM → 缓冲落盘 → exit 0，因此禁止使用该项
+    # （详见 ecosystem.config.js 内注释与 ARCHITECTURE-MAP §二十·12）。
+    if node -e '
+const apps = require("./ecosystem.config.js").apps;
+const bad = apps.filter(a => a.stop_exit_codes && a.stop_exit_codes.length);
+if (bad.length) { console.log(bad.map(a => a.name).join(",")); process.exit(1); }
+process.exit(0);
+' >/dev/null 2>&1; then :; else
+      echo "  ecosystem 设置了 stop_exit_codes（优雅退出 exit 0 会被当成主动停止而不再拉起）"; say_list
     fi
   done < <(node -e '
 const apps = require("./ecosystem.config.js").apps;

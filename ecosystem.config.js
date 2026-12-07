@@ -56,30 +56,16 @@ module.exports = {
       kill_timeout: 5000
     },
 
-    // 代理扫描器
-    {
-      name: 'free-proxy-scanner',
-      script: './free-proxy-scanner',
-      cwd: __dirname + '/free-proxy-scanner',
-      instances: 1,
-      exec_mode: 'fork',
-      autorestart: true,
-      restart_delay: 10000,
-      max_restarts: 5,
-      min_uptime: '30s',
-      max_memory_restart: '1G',
-      max_size: '50M',
-      log_file: './logs/scanner-combined.log',
-      out_file: './logs/scanner-out.log',
-      error_file: './logs/scanner-error.log',
-      log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
-      env: {
-        GO_ENV: 'production'
-      },
-      watch: false,
-      kill_timeout: 10000,
-      listen_timeout: 15000,
-      stop_exit_codes: [0, 1]
-    }
+    // 扫描节点不再由 pm2 托管，见 scripts/scanner-supervisor.sh。
+    //
+    // 2026-12-07 实测：pm2 v7 daemon 长时间运行（>13h）后积累了大量
+    // `pidusage: One of the pids provided is invalid` 与 `failed to kill`，
+    // 并据错误 pid 触发 `Stopping app` —— 正常运行的 scanner 被反复停掉且
+    // 不按 autorestart 拉起（18:19 / 18:21 / 18:25 / 18:35 连续四次）。
+    // 同一次污染也波及本机其它项目进程，属 daemon 级状态损坏，不该由本仓库
+    // 用反复 pm2 delete/start 去对抗。
+    //
+    // 扫描节点现在由 scripts/scanner-supervisor.sh 独立监督（setsid + pid 文件
+    // + 15s 轮询），`manage.sh health` 的自动修复也改为调它的 `once`。
   ]
 };

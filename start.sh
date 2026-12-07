@@ -41,12 +41,16 @@ start_web() {
     sleep 3
 }
 
-# 启动扫描器
+# 启动扫描节点：交给独立监督器，不再裸 nohup。
+#
+# 2026-12-07 起扫描节点统一由 scripts/scanner-supervisor.sh 监督（15s 轮询、
+# pid 文件、健康端点确认），原因与 pm2 托管的事故见 docs/ARCHITECTURE-MAP.md
+# §二十·12。这里调它的 start 即可，它会同时拉起 node1（公开列表发现）与
+# node2（CIDR 任务型）。
 start_scanner() {
-    echo -e "${GREEN}启动代理扫描器...${NC}"
-    nohup $SCANNER_DIR/free-proxy-scanner > $LOG_DIR/scanner.log 2>&1 &
-    echo $! > $PID_DIR/scanner.pid
-    echo -e "${GREEN}扫描器已启动，PID: $!${NC}"
+    echo -e "${GREEN}启动代理扫描节点（监督器）...${NC}"
+    "$SCANNER_DIR/../scripts/scanner-supervisor.sh" start
+    echo -e "${GREEN}扫描节点已交由监督器托管${NC}"
 }
 
 # 启动代理池保活检测（可选的外部消费者）。

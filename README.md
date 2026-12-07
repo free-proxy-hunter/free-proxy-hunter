@@ -53,8 +53,19 @@ worker/         周期作业（复验调度、进出池规则、保留期清理�
 ## 快速开始
 
 ```bash
-./start.sh            # 启动全部服务（pm2）
+./manage.sh build     # 构建 api-server / scanner（前端依赖）
+./start.sh            # 启动全部服务（pm2）+ scanner 监督器
 ./manage.sh status    # 查看状态
+./manage.sh health    # 健康巡检（探测 api-server / scanner 端点）
+```
+
+> **扫描节点不由 pm2 托管**。2026-12-07 实测 pm2 v7 daemon 的 pid 状态污染会
+> 反复停掉正常运行的 scanner（且波及同机其它项目），扫描节点改由
+> `scripts/scanner-supervisor.sh` 独立监督（15s 轮询、pid 文件、优雅拉起）。
+> 详见 `docs/ARCHITECTURE-MAP.md` §二十·12。
+
+```bash
+scripts/scanner-supervisor.sh start|stop|status|once
 ```
 
 ## 使用隧道代理

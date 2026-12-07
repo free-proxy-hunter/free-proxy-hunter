@@ -150,36 +150,105 @@ status() {
 # pm2 status 只能告诉你进程没退出；它看不到「健康端点监听了 :0」「端点 404」
 # 这类问题（2026-12-07 就踩过：配置里没写 health_port，端点在随机端口）。
 # 这里直接探测每个节点的 /healthz 与 api-server，非 2xx 即判为不健康。
+#
+# ## 自动修复为什么原来会把节点打掉（2026-12-07 深度复盘）
+#
+# 原实现「任一端点失败就立刻 pm2 restart」。三条叠在一起会形成自激循环：
+#   1. 起点是瞬时抖动（scanner 一轮扫描打满出口连接，端点偶尔 3s 内不回）；
+#   2. 重启窗口（kill_timeout + 重新建监听）里端点**必然**不可达；
+#   3. cron 每 10 分钟又跑一次，把窗口里的不可达当成新故障再重启。
+# 更糟的是 pm2 daemon 在反复 stop/start 下会累积失效 pid（pm2.log 里刷
+# `pidusage: One of the pids provided is invalid` → `Stopping app`），
+# 于是「健康检查引发的重启」会被 pm2 自己重复执行，节点再也起不来。
+#
+# 现在四条约束：
+#   - **连续确认**：同一端点本轮探测两次（间隔 1s）都失败才算故障；
+#   - **冷却**：同一进程 30 分钟内不因健康检查被重启第二次（状态落在
+#     logs/.health-fix/<进程>，用文件 mtime 计时）；
+#   - **重启后复验**：重启后最多等 30s 让端点恢复；恢复不了只再告警一次，
+#     **不再二次重启**（二次重启正是自激循环的燃料）。
+#   - 进程已经是 pm2 `stopped`/`errored` 时，重启是唯一有意义的修复动作，
+#     但同样受冷却约束。
+#
+# 关闭自动修复：FPH_HEALTH_FIX=0（默认）。开启：FPH_HEALTH_FIX=1。
 health() {
     local api_port scanner_ports fix fail=0
     api_port="${FPH_API_PORT:-53361}"
     scanner_ports="${FPH_SCANNER_PORTS:-2112 2113}"
-    # FPH_HEALTH_FIX=1：端点失败时自动重启对应 pm2 进程（供 cron 值守用）。
     fix="${FPH_HEALTH_FIX:-0}"
+    local state_dir="$PROJECT_ROOT/logs/.health-fix"
+    mkdir -p "$state_dir"
+    local fix_cooldown="${FPH_HEALTH_FIX_COOLDOWN:-1800}"   # 秒
 
-    if curl -fsS -m 3 "http://127.0.0.1:${api_port}/health" >/dev/null 2>&1; then
+    # probe_ok 探测 url；对失败再等 1s 复探一次（滤掉瞬时抖动）。
+    probe_ok() {
+        local url="$1"
+        curl -fsS -m 3 "$url" >/dev/null 2>&1 && return 0
+        sleep 1
+        curl -fsS -m 3 "$url" >/dev/null 2>&1
+    }
+
+    # cooldown_ok 返回 0 表示可以修复（该进程距上次修复已超过冷却期）。
+    cooldown_ok() {
+        local proc="$1" stamp="$state_dir/$proc"
+        [ -f "$stamp" ] || return 0
+        local age=$(( $(date +%s) - $(stat -c %Y "$stamp" 2>/dev/null || echo 0) ))
+        [ "$age" -ge "$fix_cooldown" ] && return 0
+        log_warn "$proc 在冷却期内（${age}s < ${fix_cooldown}s），跳过自动重启"
+        return 1
+    }
+
+    if probe_ok "http://127.0.0.1:${api_port}/health"; then
         echo "api-server :${api_port}  OK"
     else
         echo "api-server :${api_port}  FAIL"; fail=1
-        if [ "$fix" = "1" ]; then
-            log_warn "重启 api-server"; pm2 restart free-proxy-hunter-api-server >/dev/null 2>&1 || true
+        if [ "$fix" = "1" ] && cooldown_ok free-proxy-hunter-api-server; then
+            log_warn "重启 api-server"
+            date +%s > "$state_dir/free-proxy-hunter-api-server"
+            pm2 restart free-proxy-hunter-api-server >/dev/null 2>&1 || true
+            # 重启后复验：最多等 30s，恢复即算通过；恢复不了只告警，不二次重启。
+            local i
+            for i in $(seq 1 10); do
+                sleep 3
+                if curl -fsS -m 3 "http://127.0.0.1:${api_port}/health" >/dev/null 2>&1; then
+                    log_success "api-server 重启后已恢复"; fail=0; break
+                fi
+            done
+            [ "$i" = "10" ] && log_error "api-server 重启后 30s 内仍未恢复，请人工介入"
         fi
     fi
 
-    # 健康端口 -> pm2 进程名。新增节点时在这里登记。
+    # 扫描节点**不再由 pm2 托管**（2026-12-07）：pm2 v7 daemon 的 pid 状态污染
+    # 会反复 `Stopping app` 掉正常运行的 scanner，且波及本机其它项目。扫描节点
+    # 改由 scripts/scanner-supervisor.sh 独立监督：这里探测失败时调它的 `once`
+    # 拉起（同样是先确认 + 冷却），而不是 `pm2 restart`。
     for p in $scanner_ports; do
-        if curl -fsS -m 3 "http://127.0.0.1:${p}/healthz" >/dev/null 2>&1; then
+        if probe_ok "http://127.0.0.1:${p}/healthz"; then
             echo "scanner    :${p}  OK"
             continue
         fi
-        echo "scanner    :${p}  FAIL（进程在但健康端点不可达，查 health_port 是否为 0）"
+        echo "scanner    :${p}  FAIL（健康端点不可达，查 health_port 是否为 0）"
         fail=1
-        if [ "$fix" = "1" ]; then
-            case "$p" in
-                2112) pm2 restart free-proxy-scanner >/dev/null 2>&1 || true ;;
-                2113) pm2 restart free-proxy-scanner-2 >/dev/null 2>&1 || true ;;
-            esac
-        fi
+        if [ "$fix" != "1" ]; then continue; fi
+        local proc=""
+        case "$p" in
+            2112) proc=free-proxy-scanner ;;
+            2113) proc=free-proxy-scanner-2 ;;
+        esac
+        [ -n "$proc" ] || continue
+        cooldown_ok "$proc" || continue
+        log_warn "拉起 $proc（supervisor）"
+        date +%s > "$state_dir/$proc"
+        "$PROJECT_ROOT/scripts/scanner-supervisor.sh" once >/dev/null 2>&1 || true
+        # 重启后复验（同 api-server）：恢复不了只告警，绝不再二次拉起。
+        local i
+        for i in $(seq 1 10); do
+            sleep 3
+            if curl -fsS -m 3 "http://127.0.0.1:${p}/healthz" >/dev/null 2>&1; then
+                log_success "$proc 拉起后已恢复"; break
+            fi
+        done
+        [ "$i" = "10" ] && log_error "$proc 拉起后 30s 内仍未恢复，请人工介入"
     done
 
     [ "$fail" -eq 0 ] && log_success "全部健康" || log_warn "存在不健康端点（退出码 1）"
