@@ -2,7 +2,11 @@ module.exports = {
   apps: [
     // API 服务器
     {
-      name: 'free-proxy-api',
+      // 名字必须与 manage.sh health 里的 `pm2 restart free-proxy-hunter-api-server`
+      // 以及实际 pm2 进程名一致。历史上这里叫 free-proxy-api，导致
+      // `pm2 start ecosystem.config.js` 会新建一个进程、而 health 修复重启的
+      // 是另一个名字，两边各自跑一份。
+      name: 'free-proxy-hunter-api-server',
       script: './free-proxy-hunter-api-server',
       // 用 __dirname 推导：pm2 从任意目录执行 ecosystem.config.js 都能找到子仓库。
       cwd: __dirname + '/free-proxy-hunter-api-server',

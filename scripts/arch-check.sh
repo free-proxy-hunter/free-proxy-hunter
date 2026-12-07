@@ -211,6 +211,43 @@ for repo in $REPOS; do
   done < <(cd "$repo" && git ls-files -s 2>/dev/null | awk '$1=="160000"')
 done
 
+echo "== 14. 部署脚本与 pm2 配置必须一致（构建产物名 / 进程名）=="
+# 2026-12-07 实测两处不一致：
+#   1. manage.sh build:scanner 输出 `scanner`，而 pm2 加载 `./free-proxy-scanner`
+#      → 构建"成功"但重启的仍是旧二进制，部署形同虚设；
+#   2. ecosystem.config.js 的 app 名是 `free-proxy-api`，而实际进程名与
+#      manage.sh health 的重启目标是 `free-proxy-hunter-api-server`。
+# 判据（静态、不执行）：
+#   - ecosystem 引用的 script 必须已被某个构建命令产出；
+#   - ecosystem 里的每个 name 必须出现在 manage.sh（health 重启名单）。
+if [ -f ecosystem.config.js ] && [ -f manage.sh ]; then
+  # 用进程替换而不是管道：管道会起子 shell，子 shell 里设置的 FOUND 传不回
+  # 父 shell，门禁会「报了违规却仍判定通过」（本检查项首次写入时踩过）。
+  while read -r line; do
+    [ -n "$line" ] || continue
+    name=$(printf '%s' "$line" | sed -E 's/.*"name":"([^"]*)".*/\1/')
+    script=$(printf '%s' "$line" | sed -E 's/.*"script":"([^"]*)".*/\1/')
+    case "$script" in
+      npm|\*) continue ;;   # 非二进制入口（npm 子命令、通配）不在此判据
+    esac
+    base=$(basename "$script")
+    case "$base" in
+      *api-server|free-proxy-scanner) ;;
+      *) continue ;;
+    esac
+    if ! grep -q -- "-o $base" manage.sh 2>/dev/null; then
+      echo "  ecosystem script=$script，但 manage.sh 没有 \`go build -o $base\`"; say_list
+    fi
+    if ! grep -q -- "$name" manage.sh 2>/dev/null; then
+      echo "  ecosystem name=$name，但 manage.sh 未引用该进程名（health 修复会重启错对象）"; say_list
+    fi
+  done < <(node -e '
+const apps = require("./ecosystem.config.js").apps;
+for (const a of apps) {
+  console.log(JSON.stringify({name:a.name, script:String(a.script||"")}));
+}' 2>/dev/null)
+fi
+
 echo
 if [ "$FOUND" -eq 0 ]; then
   echo "✅ 无违规。"

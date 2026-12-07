@@ -94,8 +94,10 @@ build_scanner() {
         cp configs/config.example.yaml configs/config.yaml
     fi
 
-    # 编译
-    go build -o scanner cmd/scanner/main.go
+    # 编译。输出名必须与 pm2 加载的脚本名一致（ecosystem.config.js 的
+    # script: './free-proxy-scanner'）；此前构建的是 `scanner`，`./manage.sh
+    # build:scanner` 之后 pm2 restart 重启的却还是旧二进制，构建形同虚设。
+    go build -o free-proxy-scanner ./cmd/scanner
 
     log_success "扫描器构建完成"
 }

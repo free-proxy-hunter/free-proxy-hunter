@@ -854,3 +854,32 @@ False Positives: 0    False Negatives: 0
 > 注意：靶场的限流代理（9181）按**进程内连接计数**限流（>64 连接即 429）。
 > 同一靶场实例被多轮用例反复打满后会出现偶发 FALSE-NEGATIVE，重启靶场即恢复。
 > 这不是扫描器缺陷——判定时应先重启靶场再下结论。
+
+### 9. 部署链：构建产物名与 pm2 进程名两处错位
+
+| 问题 | 事实 | 后果 |
+|---|---|---|
+| `manage.sh build:scanner` | 编译输出 `scanner` | pm2 加载的是 `./free-proxy-scanner`；`build:scanner` 之后 `pm2 restart` 重启的仍是**旧二进制**，构建形同虚设 |
+| `ecosystem.config.js` app 名 | `free-proxy-api` | 与 pm2 实际进程名、`manage.sh health` 的重启目标 `free-proxy-hunter-api-server` 都不一致；`pm2 start ecosystem.config.js` 会另起一个新进程 |
+
+两处都已修正（build 输出改为 `free-proxy-scanner`，app 名改为
+`free-proxy-hunter-api-server`），并新增 arch-check §14 静态拦截：
+ecosystem 的 `script` 必须有对应 `go build -o <同名>`，每个 `name` 必须被
+`manage.sh` 引用。
+
+### 10. 启动期注册没有重试：部署窗口会把扫描节点打成 errored
+
+部署新 api-server 时 scanner 先 `os.Exit(1)`（注册撞 `connection refused`），
+pm2 `max_restarts=5` 在重启窗口内打满 → 两节点同时 `errored`、健康巡检
+2112/2113 一起 FAIL（2026-12-07 实测）。
+
+修复：`api.Client` 增加幂等请求重试预算（默认 5×3s，仅对网络错误/5xx），
+4xx 立即返回。实测：api-server 停机期间启动 scanner，17:09:30 启动失败后
+重试，17:09:37 `Scanner注册成功`——不再退出。
+
+### 11. 门禁自身的 bug：管道子 shell 丢失违规标记
+
+§14 首次实现用 `node ... | while read`，失败标记写在子 shell 里，父 shell 的
+`FOUND` 恒 0，于是「打印违规 + ✅ 通过」并存。改用进程替换后注入验证：
+`clean=0 / injected=1 / restored=0`。ADR-0003 已加铁律：新增检查项必须实测
+退出码，不能只看打印。
