@@ -825,3 +825,32 @@ api-server: go build ./... + vet + go test ./...           全绿
 `docs/adr/0001-probe-module.md`、`0002-shared-in-assembly-repo.md`、
 `0003-gate-is-enforced.md`；`SCALING.md` §4.4/§5 与 `ARCHITECTURE.md` §3/§5/§6
 同步为当前事实。
+
+### 7. 版本库卫生：又两类「不该进库」的东西
+
+| 问题 | 事实 | 处理 |
+|---|---|---|
+| 未声明的 gitlink | `api-server/` 里有一份 `webpage` 的检出（自带 `.git`），被 Git 记成 mode 160000；没有 `.gitmodules`，也没有任何代码引用。克隆到别处会既拉不到该提交、又留一个空目录 | 解除跟踪 + ignore；arch-check 新增 §13（有 160000 条目但无 `.gitmodules` 声明即违规） |
+| README 模块表过期 | 仍写着 `gateway/route`、`poolcheck`、`proxytest`、`worker/prober`，而实际已是 `channel/` 与 `probe/{check,verifier,scheduler}` | README、ARCHITECTURE §7、本文件顶部流程图同步，并加旧名对照一行 |
+
+### 8. 靶场精度用例的口径修正（两处期望错）
+
+1. **环境占位端口计入分母**：综合用例把本机被 nginx 占用的 28081、
+   被 squid 占用的 3128、被其它程序占用的 9090 计入精度，探针看到的是别人
+   的服务，恒定 `Probe:FAIL`。改为先按端口归属筛选（与 `portOwnedByOther`
+   同一判据），未监听/被占用的显式 SKIP，分母只算靶场真正在跑的用例。
+2. **9248 域名白名单代理**：它只放行 `example.com` / `httpbin.org` /
+   `127.0.0.1`，而准入判据要求能到任意裸 IP 目标，必然被拒。它「是代理」
+   但「不可作为通用代理上报」，期望应归入 `notReportable`（此前期望通过，
+   被记成 FALSE-NEGATIVE）。
+
+修后（靶场单实例、端口未被抢占）：
+```
+Probe:     106/106 correct (100.0%)
+Validator: 106/106 correct (100.0%)
+False Positives: 0    False Negatives: 0
+```
+
+> 注意：靶场的限流代理（9181）按**进程内连接计数**限流（>64 连接即 429）。
+> 同一靶场实例被多轮用例反复打满后会出现偶发 FALSE-NEGATIVE，重启靶场即恢复。
+> 这不是扫描器缺陷——判定时应先重启靶场再下结论。

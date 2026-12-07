@@ -191,6 +191,26 @@ for repo in $REPOS; do
   done < <(cd "$repo" && git ls-files 2>/dev/null)
 done
 
+echo "== 13. 子仓库不得含未声明的 gitlink（嵌套检出误当成子模块）=="
+# api-server 里曾混进一份 webpage 的检出，被 Git 记成 mode 160000 的 gitlink：
+# 没有 .gitmodules，没有任何代码引用它，却是版本库的一部分——克隆别处时
+# 会既拉不到目标提交、又在工作区留下一个空目录。判据：有 160000 条目但
+# 其路径没有对应的 .gitmodules 声明。
+for repo in $REPOS; do
+  [ -d "$repo" ] || continue
+  [ -d "$repo/.git" ] || [ -f "$repo/.git" ] || continue
+  declared=""
+  if [ -f "$repo/.gitmodules" ]; then
+    declared=$(git config -f "$repo/.gitmodules" --get-regexp path 2>/dev/null | awk '{print $2}')
+  fi
+  while read -r mode _ _ glpath; do
+    [ "$mode" = "160000" ] || continue
+    if ! printf '%s\n' "$declared" | grep -qx "$glpath"; then
+      echo "  $repo/$glpath（未声明的 gitlink：无 .gitmodules 条目）"; say_list
+    fi
+  done < <(cd "$repo" && git ls-files -s 2>/dev/null | awk '$1=="160000"')
+done
+
 echo
 if [ "$FOUND" -eq 0 ]; then
   echo "✅ 无违规。"
