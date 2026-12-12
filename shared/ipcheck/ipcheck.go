@@ -197,3 +197,183 @@ func ReadBody(resp *http.Response, limit int64) string {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	return string(b)
 }
+
+// ---- 「库存不该出现的地址」判定 ----
+//
+// 背景：代理库存里只应出现公网地址。扫描器与 api-server 此前各有一份
+// 「本机/内网」判定，且两份都只覆盖 127/10/192.168/0 四个网段，漏掉：
+//
+//	172.16.0.0/12    RFC1918 的最大一块（含 172.17/18/19/20-31）
+//	100.64.0.0/10    CGNAT / 运营商级 NAT（家庭宽带出口常见）
+//	169.254.0.0/16   链路本地
+//
+// 漏掉的后果：这些地址被当成「可用代理」入库、进池、派发给客户，而客户端
+// 从公网根本连不上它们——表现为「池里有货但全部失败」，排障成本极高。
+// 现在统一在这里，两个仓库都只引用它（arch-check §9 同源约束）。
+
+// excludedPrefixes 是库存中不应出现的 IPv4 前缀（网络号, 掩码位数）。
+var excludedPrefixes = []struct {
+	net  uint32
+	bits int
+}{
+	{0x00000000, 8},  // 0.0.0.0/8        未指定 / 保留
+	{0x0A000000, 8},  // 10.0.0.0/8       RFC1918
+	{0x7F000000, 8},  // 127.0.0.0/8      回环
+	{0xC0A80000, 16}, // 192.168.0.0/16   RFC1918
+	{0xA9FE0000, 16}, // 169.254.0.0/16   链路本地
+	{0x64400000, 10}, // 100.64.0.0/10    CGNAT
+}
+
+// IsLocalInventoryIP 判断 IPv4 是否属于「不该进公网库存」的地址段。
+//
+// 与 IsPublicIPv4 的区别：IsPublicIPv4 用于「回显里读出来的出口 IP」，
+// 还要排除 TEST-NET（测试用）以外的可疑形态；本函数只回答库存问题——
+// 这个地址能不能公网访问。非 IPv4 一律返回 false（IPv6 库存另有处理）。
+func IsLocalInventoryIP(s string) bool {
+	v4, ok := parseIPv4(s)
+	if !ok {
+		return false
+	}
+	// 172.16.0.0/12 需要按位判：0xAC000000 起 12 位。
+	if v4&0xFFF00000 == 0xAC100000 {
+		return true
+	}
+	for _, p := range excludedPrefixes {
+		mask := ^uint32(0) << (32 - p.bits)
+		if v4&mask == p.net&mask {
+			return true
+		}
+	}
+	return false
+}
+
+// parseIPv4 把点分十进制解析成 IPv4 数值（拒绝非规范写法）。
+func parseIPv4(s string) (uint32, bool) {
+	if len(s) < 7 || len(s) > 15 {
+		return 0, false
+	}
+	var out uint32
+	octets, start := 0, 0
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && s[i] != '.' {
+			continue
+		}
+		if i == start || i-start > 3 {
+			return 0, false
+		}
+		var val uint32
+		for j := start; j < i; j++ {
+			if s[j] < '0' || s[j] > '9' {
+				return 0, false
+			}
+			val = val*10 + uint32(s[j]-'0')
+		}
+		if val > 255 {
+			return 0, false
+		}
+		out = out<<8 | val
+		octets++
+		start = i + 1
+	}
+	return out, octets == 4
+}
+
+// InventoryExcludedIPv4 是「不该进公网库存」的 IPv4 网段（CIDR 写法）。
+//
+// 对外暴露是为了让消费方（api-server 的 SQL 基线、scanner 的候选过滤）
+// 从**同一张表**生成各自的判定，而不是各抄一份前缀列表——那正是
+// 「SQL 排除了四个网段、Go 逐条判定也只认这四个」的分叉来源。
+var InventoryExcludedIPv4 = []string{
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"127.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"169.254.0.0/16",
+	"100.64.0.0/10",
+}
+
+// InventoryExcludedSQLPrefixes 把上面的网段展开成「点分前缀 + LIKE」等价的
+// 前缀列表（供 SQL 生成使用）。
+//
+// SQL 侧只能用字符串前缀（LIKE '10.%'）：`INET_ATON(ip) BETWEEN ...` 这类
+// 数值判定在 sqlite 测试库里不存在，且会让 ip 列上的索引失效。前缀列表
+// 由网段精确展开——/8 得 1 个、/16 得 1 个、/12 得 16 个（172.16..172.31）、
+// /10 得 64 个（100.64..100.127），一个不多一个不少。
+func InventoryExcludedSQLPrefixes() []string {
+	out := make([]string, 0, 96)
+	for _, cidr := range InventoryExcludedIPv4 {
+		base, bits := cidrToBase(cidr)
+		out = append(out, expandPrefixes(base, bits)...)
+	}
+	return out
+}
+
+// cidrToBase 解析 "a.b.c.d/bits"，返回网络号与掩码位数。
+func cidrToBase(cidr string) (uint32, int) {
+	slash := strings.IndexByte(cidr, '/')
+	if slash < 0 {
+		return 0, 32
+	}
+	v4, ok := parseIPv4(cidr[:slash])
+	if !ok {
+		return 0, 32
+	}
+	bits := 0
+	for _, ch := range cidr[slash+1:] {
+		if ch < '0' || ch > '9' {
+			return 0, 32
+		}
+		bits = bits*10 + int(ch-'0')
+	}
+	if bits < 0 || bits > 32 {
+		return 0, 32
+	}
+	mask := ^uint32(0) << (32 - bits)
+	if bits == 0 {
+		mask = 0
+	}
+	return v4 & mask, bits
+}
+
+// expandPrefixes 把一个网段展开成逐段的前缀串（只支持 /8 /16 /10 这类
+// 按整段对齐的情况；其它位数返回空，宁可少排除也不要排除错）。
+func expandPrefixes(base uint32, bits int) []string {
+	switch bits {
+	case 8:
+		return []string{itoa(int(base>>24)) + "."}
+	case 16:
+		return []string{itoa(int(base>>24)) + "." + itoa(int(base&0x00FFFFFF>>16)) + "."}
+	case 12: // 第三段前 4 位固定
+		prefix := itoa(int(base >> 24))
+		out := make([]string, 0, 16)
+		for i := 0; i < 16; i++ {
+			third := int(base&0x00FF0000>>16) + i
+			out = append(out, prefix+"."+itoa(third)+".")
+		}
+		return out
+	case 10: // 第二段前 2 位固定
+		prefix := itoa(int(base >> 24))
+		out := make([]string, 0, 64)
+		for i := 0; i < 64; i++ {
+			out = append(out, prefix+"."+itoa(int(base&0x00FF0000>>16)+i)+".")
+		}
+		return out
+	}
+	return nil
+}
+
+// itoa 是十进制转换（避免为了一个前缀串引入 strconv 之外的依赖习惯）。
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [4]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
