@@ -80,9 +80,9 @@ build_web() {
     log_success "前端依赖已安装"
 }
 
-# 构建扫描器
+# 构建扫描器（仅用于部署到远程节点；本机不运行它）
 build_scanner() {
-    log_info "构建扫描器..."
+    log_info "构建扫描器（部署到远程节点用）..."
     cd "$SCANNER_DIR"
 
     # 创建日志目录
@@ -102,6 +102,19 @@ build_scanner() {
     log_success "扫描器构建完成"
 }
 
+# 部署扫描节点：本机构建静态二进制 → 分发到远程节点 → 重启远端单元。
+#
+# 「本地构建、远程运行」是本仓库的部署纪律：本机只跑 api-server / 前端 /
+# 网关，扫描节点一律在具备独立公网出口的主机上（见 ARCHITECTURE-MAP §二十·13）。
+deploy_scanner() {
+    log_info "构建扫描器（静态二进制）..."
+    ( cd "$SCANNER_DIR" && CGO_ENABLED=0 go build -trimpath -o free-proxy-scanner ./cmd/scanner ) \
+        || { log_error "scanner 构建失败"; exit 1; }
+    log_info "分发到远程扫描节点..."
+    "$PROJECT_ROOT/scripts/scanner-supervisor.sh" deploy "$@"
+    log_success "扫描节点部署完成"
+}
+
 # 构建所有
 build_all() {
     log_info "开始构建所有组件..."
@@ -111,22 +124,47 @@ build_all() {
     log_success "所有组件构建完成"
 }
 
+# restart_api_server 重启本机 api-server（health 自动修复的唯一入口）。
+#
+# 托管唯一路径是 pm2（见 docs/adr/0006-process-supervision-one-way.md）：
+# `pm2 restart <name>` 是正常路径；进程不在 pm2 列表里时才 `--only` 新建。
+# 2026-12-13 前这里按 `pids/api-server.pid` 判断——pid 文件早已陈旧，
+# 于是「判不存在 → 再拉起一份」与 pm2 那份形成双实例抢 53361。
+restart_api_server() {
+    check_pm2 || return 1
+    cd "$PROJECT_ROOT"
+    if pm2 describe free-proxy-hunter-api-server >/dev/null 2>&1; then
+        pm2 restart free-proxy-hunter-api-server --update-env >/dev/null 2>&1
+    else
+        [ -x "$API_DIR/free-proxy-hunter-api-server" ] || build_api || return 1
+        pm2 start ecosystem.config.js --only free-proxy-hunter-api-server >/dev/null 2>&1
+    fi
+    return 0
+}
+
 # 启动所有服务
 start() {
-    log_info "启动所有服务..."
+    log_info "启动本机服务：api-server + 前端（扫描节点在远程）..."
     check_pm2
     cd "$PROJECT_ROOT"
-    pm2 start ecosystem.config.js
-    log_success "服务已启动"
-    pm2 status
+    "$PROJECT_ROOT/scripts/scanner-supervisor.sh" start
+    if ! curl -fsS -m 2 "http://127.0.0.1:${FPH_API_PORT:-53361}/health" >/dev/null 2>&1; then
+        restart_api_server && log_success "api-server 已启动"
+    else
+        log_info "api-server 已在运行"
+    fi
+    pm2 describe free-proxy-web >/dev/null 2>&1 \
+        && pm2 restart free-proxy-web >/dev/null 2>&1 \
+        || pm2 start ecosystem.config.js --only free-proxy-web
 }
 
 # 停止所有服务
 stop() {
-    log_info "停止所有服务..."
+    log_info "停止本机服务..."
+    "$PROJECT_ROOT/scripts/scanner-supervisor.sh" start   # 只清本机残留，不动远程节点
     check_pm2
     cd "$PROJECT_ROOT"
-    pm2 stop ecosystem.config.js
+    pm2 stop free-proxy-hunter-api-server free-proxy-web >/dev/null 2>&1 || true
     log_success "服务已停止"
 }
 
@@ -135,7 +173,7 @@ restart() {
     log_info "重启所有服务..."
     check_pm2
     cd "$PROJECT_ROOT"
-    pm2 restart ecosystem.config.js
+    pm2 reload ecosystem.config.js --update-env
     log_success "服务已重启"
 }
 
@@ -143,6 +181,8 @@ restart() {
 status() {
     check_pm2
     pm2 status
+    echo
+    "$PROJECT_ROOT/scripts/scanner-supervisor.sh" status
 }
 
 # 健康巡检：进程在 ≠ 服务健康。
@@ -171,10 +211,12 @@ status() {
 #     但同样受冷却约束。
 #
 # 关闭自动修复：FPH_HEALTH_FIX=0（默认）。开启：FPH_HEALTH_FIX=1。
+#
+# 扫描节点自 2026-12-08 起不在本机：本机 health 只检 api-server 与本机是否
+# 违规出现 scanner 进程；远程节点交给 scripts/scanner-supervisor.sh 跨机巡检。
 health() {
-    local api_port scanner_ports fix fail=0
+    local api_port fix fail=0
     api_port="${FPH_API_PORT:-53361}"
-    scanner_ports="${FPH_SCANNER_PORTS:-2112 2113}"
     fix="${FPH_HEALTH_FIX:-0}"
     local state_dir="$PROJECT_ROOT/logs/.health-fix"
     mkdir -p "$state_dir"
@@ -205,7 +247,7 @@ health() {
         if [ "$fix" = "1" ] && cooldown_ok free-proxy-hunter-api-server; then
             log_warn "重启 api-server"
             date +%s > "$state_dir/free-proxy-hunter-api-server"
-            pm2 restart free-proxy-hunter-api-server >/dev/null 2>&1 || true
+            restart_api_server
             # 重启后复验：最多等 30s，恢复即算通过；恢复不了只告警，不二次重启。
             local i
             for i in $(seq 1 10); do
@@ -218,38 +260,41 @@ health() {
         fi
     fi
 
-    # 扫描节点**不再由 pm2 托管**（2026-12-07）：pm2 v7 daemon 的 pid 状态污染
-    # 会反复 `Stopping app` 掉正常运行的 scanner，且波及本机其它项目。扫描节点
-    # 改由 scripts/scanner-supervisor.sh 独立监督：这里探测失败时调它的 `once`
-    # 拉起（同样是先确认 + 冷却），而不是 `pm2 restart`。
-    for p in $scanner_ports; do
-        if probe_ok "http://127.0.0.1:${p}/healthz"; then
-            echo "scanner    :${p}  OK"
-            continue
-        fi
-        echo "scanner    :${p}  FAIL（健康端点不可达，查 health_port 是否为 0）"
+    # 扫描节点**跑在专用扫描机上**（2026-12-08）：api-server 在本机，scanner
+    # 在远端；严禁放到生产服务器（黑名单见 supervisor 的 PROD_HOSTS_RE）。
+    # 本机不再探测 :2112/:2113 —— 那两个端口在本机永远没有监听，对它们的
+    # 检查只会把「本机没在扫」（这正是架构要求）误报成故障，并触发出无意义的
+    # 拉起。这里改为委托 scripts/scanner-supervisor.sh 的跨机巡检：它自己负责
+    # 探测远端健康端点、按冷却重启远端 systemd 单元。
+    local scanner_report=""
+    scanner_report=$("$PROJECT_ROOT/scripts/scanner-supervisor.sh" check 2>/dev/null)
+    local scanner_rc=$?
+    # 「未配置节点 / 配了但全部拒绝」不是故障：默认安全状态就是没有扫描节点，
+    # 真正的问题是黑名单主机被当成节点（supervisor 已 REFUSED，这里跟着 fail）。
+    if echo "$scanner_report" | grep -q "scanner NONE"; then
+        echo "scanner    未配置节点  OK（默认安全状态：不外发扫描）"
+    elif echo "$scanner_report" | grep -q "REFUSED"; then
+        echo "$scanner_report" | sed 's/^/scanner    /'
         fail=1
-        if [ "$fix" != "1" ]; then continue; fi
-        local proc=""
-        case "$p" in
-            2112) proc=free-proxy-scanner ;;
-            2113) proc=free-proxy-scanner-2 ;;
-        esac
-        [ -n "$proc" ] || continue
-        cooldown_ok "$proc" || continue
-        log_warn "拉起 $proc（supervisor）"
-        date +%s > "$state_dir/$proc"
-        "$PROJECT_ROOT/scripts/scanner-supervisor.sh" once >/dev/null 2>&1 || true
-        # 重启后复验（同 api-server）：恢复不了只告警，绝不再二次拉起。
-        local i
-        for i in $(seq 1 10); do
-            sleep 3
-            if curl -fsS -m 3 "http://127.0.0.1:${p}/healthz" >/dev/null 2>&1; then
-                log_success "$proc 拉起后已恢复"; break
-            fi
-        done
-        [ "$i" = "10" ] && log_error "$proc 拉起后 30s 内仍未恢复，请人工介入"
-    done
+    elif [ "$scanner_rc" -eq 0 ]; then
+        echo "$scanner_report" | sed 's/^/scanner    /'
+    else
+        echo "$scanner_report" | sed 's/^/scanner    /'
+        fail=1
+        if [ "$fix" = "1" ]; then
+            log_warn "巡检发现远程节点不健康，调 supervisor once（带冷却）"
+            "$PROJECT_ROOT/scripts/scanner-supervisor.sh" once 2>&1 | sed 's/^/  /'
+        fi
+    fi
+
+    # 本机不应有任何 scanner 进程：有就是架构回潮，必须报出来。
+    local local_scanner
+    local_scanner=$(pgrep -af "$PROJECT_ROOT/free-proxy-scanner" | wc -l)
+    if [ "$local_scanner" -ne 0 ]; then
+        echo "本机扫描进程 ${local_scanner} 个  FAIL（扫描只能在远程节点运行）"; fail=1
+    else
+        echo "本机扫描进程 0 个  OK"
+    fi
 
     [ "$fail" -eq 0 ] && log_success "全部健康" || log_warn "存在不健康端点（退出码 1）"
     return "$fail"
@@ -300,12 +345,13 @@ usage() {
     echo "  build         构建所有组件 (API服务器、前端、扫描器)"
     echo "  build:api     仅构建 API 服务器"
     echo "  build:web     仅构建前端"
-    echo "  build:scanner 仅构建扫描器"
-    echo "  start         启动所有服务"
+    echo "  build:scanner 仅构建扫描器（供部署到远程节点）"
+    echo "  deploy:scanner 构建并分发扫描器到远程节点，重启远端单元"
+    echo "  start         启动所有服务（api-server / 前端；扫描节点在远程）"
     echo "  stop          停止所有服务"
     echo "  restart       重启所有服务"
     echo "  status        查看服务状态（pm2 进程）"
-    echo "  health        健康巡检（探测 api-server 与 scanner 的 /healthz）"
+    echo "  health        健康巡检（api-server + 远程扫描节点 + 本机无 scanner 进程）"
     echo "  logs          查看日志"
     echo "  monitor       打开监控面板"
     echo "  delete        删除所有服务"
@@ -331,6 +377,10 @@ case "${1:-}" in
         ;;
     build:scanner)
         build_scanner
+        ;;
+    deploy:scanner)
+        shift
+        deploy_scanner "$@"
         ;;
     start)
         start

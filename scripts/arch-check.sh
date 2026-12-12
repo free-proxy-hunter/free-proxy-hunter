@@ -214,24 +214,88 @@ done
 echo "== 14b. 扫描节点的托管方式必须唯一（要么 pm2，要么 supervisor）=="
 # scanner 曾由 pm2 托管、也由 supervisor 托管，两边都会拉起 → 同一端口被抢，
 # 且 pm2 daemon 的 pid 污染会把节点反复停掉。判据：ecosystem 里不得出现
-# 扫描节点；如果 supervisor 存在，它引用的命令文件必须存在。
+# 扫描节点；supervisor 的节点清单必须是**远程**节点（2026-12-08 起本机不跑
+# scanner，见 §14c）。
 if [ -f scripts/scanner-supervisor.sh ]; then
   if grep -q "name: 'free-proxy-scanner" ecosystem.config.js 2>/dev/null; then
     echo "  ecosystem.config.js 仍托管 free-proxy-scanner，会与 supervisor 抢节点"; say_list
   fi
-  # 从节点清单里取 "相对 $ROOT/free-proxy-scanner 目录的二进制名"（首 token）。
-  while read -r bin; do
-    [ -n "$bin" ] || continue
-    bin="${bin#./}"        # 去掉 ./ 前缀：清单里写的是 ./free-proxy-scanner
-    case "$bin" in
-      /*|*/*) continue ;;  # 绝对路径 / 外部脚本（如 ~/.fph-node2/run.sh）由运维自备
-      *.sh) continue ;;
+fi
+
+echo "== 14c. 本机不得启动 scanner（扫描只在远程节点运行）=="
+# 2026-12-08 架构约束：扫描是 4.4 万候选并发拨号，家宽后面会吃满路由器 NAT 表、
+# 本机内存与出口带宽（历史上两次整机 TCP 卡死），本机 proxy-scan-guard 也会
+# 在 SYN-SENT>800 时直接杀进程。因此本仓库的启动链必须**没有**任何「在本机
+# 拉起 scanner/keepalive」的路径。判据（静态、不执行）：
+#   1. start.sh 不得直接 nohup/后台启动 scanner 或 keepalive；
+#   2. ecosystem.config.js 不得托管 scanner；
+#   3. supervisor 的节点清单里，SSH 主机不得是 localhost/本机回环；
+#   4. manage.sh 的 health 不得再探测本机 :21xx 并据此 pm2 restart。
+if [ -f start.sh ]; then
+  while read -r line; do
+    [ -n "$line" ] || continue
+    echo "  start.sh:${line%%:*}: 在本机启动 scanner/keepalive（应改为远程部署）"; say_list
+  done < <(grep -nE '(nohup|&).*(free-proxy-scanner).*(scan|keepalive)|\$SCANNER_DIR/free-proxy-scanner' start.sh 2>/dev/null \
+             | grep -vE 'pkill|pgrep|SCANNER_DIR=' )
+fi
+if grep -q "name: 'free-proxy-scanner" ecosystem.config.js 2>/dev/null; then
+  echo "  ecosystem.config.js 仍托管 free-proxy-scanner（本机不运行 scanner）"; say_list
+fi
+if [ -f scripts/scanner-supervisor.sh ]; then
+  # 节点清单第 2 列是 SSH 主机；必须不是本机/回环。
+  while read -r host; do
+    [ -n "$host" ] || continue
+    case "$host" in
+      localhost|127.*|::1|"$(hostname)") echo "  supervisor 节点清单指向本机 ($host)，应改为远程主机"; say_list ;;
     esac
-    if [ ! -x "free-proxy-scanner/$bin" ]; then
-      echo "  supervisor 引用的 $bin 不存在或不可执行（先跑 ./manage.sh build:scanner）"; say_list
+  done < <(grep -oE "^\s*[a-zA-Z0-9_.-]+\|[^\|]+\|[^\|]+\|" scripts/scanner-supervisor.sh 2>/dev/null \
+             | awk -F'|' '{print $2}' | sort -u)
+fi
+if [ -f manage.sh ] && grep -q "127.0.0.1:2112\|127.0.0.1:2113" manage.sh 2>/dev/null; then
+  echo "  manage.sh 仍在探测本机 :2112/:2113 扫描端点（scanner 已移到远程）"; say_list
+fi
+
+echo "== 14d. 扫描节点不得落在生产服务器上（会招致封禁）=="
+# 2026-12-08 事故：把 scanner 放到了 aigchub-001（对外业务服务器）上约 2h38m，
+# 4.4 万候选的并发拨号对该机的公网声誉/备案构成真实封禁风险。这条是本仓库最
+# 重要的部署红线，比「本机不跑」更硬。
+#
+# 判据：supervisor 的默认节点清单必须为空（要启用必须显式 FPH_SCANNER_NODES）；
+# 生产主机只能出现在**黑名单定义**里，绝不能出现在节点清单/文档示例中（即
+# 文档里点名“可部署到哪台机”）。生产主机名单与 supervisor 的 PROD_HOSTS_RE
+# 保持同一份——“默认安全 + 显式黑名单”双保险。
+PROD='aigchub-001|aigchub-wg|landui-001|leetcode-001|vps-lax|local-server-001|local-server-002'
+if [ -f scripts/scanner-supervisor.sh ]; then
+  # 默认清单（nodes() 里 heredoc 的内容）必须为空。
+  default_nodes=$(awk '/^nodes\(\)/,/^\}/' scripts/scanner-supervisor.sh 2>/dev/null \
+    | grep -E "^[a-zA-Z0-9_.-]+\|[^|]+\|[^|]+\|" | sort -u)
+  if [ -n "$default_nodes" ]; then
+    echo "  supervisor 默认节点清单非空（默认应为空，启用须显式 FPH_SCANNER_NODES）：$default_nodes"; say_list
+  fi
+  # 生产主机**只能**以两种形式出现：① supervisor 的 PROD_HOSTS_RE 黑名单定义；
+  # ② 文档里明确标明“黑名单/严禁/封禁”的警示段落。除此之外（例如节点清单、
+  # 部署示例、回连示例里把生产机当可用节点）都算违规。
+  # 先剥掉黑名单定义行和含警示词的文档行，剩下还命中生产主机就是“被当节点用”。
+  while read -r f; do
+    [ -n "$f" ] || continue
+    # 注释行同样要检：最容易残留的就是「当前节点是 aigchub-001」这类注释
+    # （下一个维护者会照着它去部署）。警示性的注释已被上面的关键词过滤掉，
+    # 所以这里不再整行跳过 `#`。
+    leaked=$(grep -vE 'PROD_HOSTS_RE|黑名单|严禁|封禁|禁止|不得|REFUSED|事故|red-line|红线' "$f" 2>/dev/null \
+      | grep -E "$PROD")
+    if [ -n "$leaked" ]; then
+      echo "  $f 把生产主机当成可用扫描节点（必须显式 FPH_SCANNER_NODES 指向专用扫描机）："
+      printf '%s\n' "$leaked" | sed 's/^/      /' | head -3
+      say_list
     fi
-  done < <(grep -oE '\|\$ROOT/free-proxy-scanner\|[^|]+' scripts/scanner-supervisor.sh 2>/dev/null \
-             | sed -E 's/.*\|(\S+).*/\1/' | sort -u)
+  done < <(printf '%s\n' scripts/scanner-supervisor.sh manage.sh start.sh README.md docs/distributed-scanning.md)
+  # supervisor 必须自带黑名单（否则显式配错就会直接连过去）。
+  if ! grep -q "PROD_HOSTS_RE" scripts/scanner-supervisor.sh 2>/dev/null; then
+    echo "  supervisor 缺少生产主机黑名单（PROD_HOSTS_RE），显式配错时会直接部署到生产机"; say_list
+  fi
+  if ! grep -q "is_prod_host" scripts/scanner-supervisor.sh 2>/dev/null; then
+    echo "  supervisor 未在 deploy/once 路径调用 is_prod_host（黑名单形同虚设）"; say_list
+  fi
 fi
 
 echo "== 14. 部署脚本与 pm2 配置必须一致（构建产物名 / 进程名）=="
@@ -251,16 +315,32 @@ if [ -f ecosystem.config.js ] && [ -f manage.sh ]; then
     name=$(printf '%s' "$line" | sed -E 's/.*"name":"([^"]*)".*/\1/')
     script=$(printf '%s' "$line" | sed -E 's/.*"script":"([^"]*)".*/\1/')
     case "$script" in
-      npm|\*) continue ;;   # 非二进制入口（npm 子命令、通配）不在此判据
+      npm|\*) 
+        # npm 入口（前端 dev server 等）没有健康端点、也没有按名字重启的修复
+        # 动作，只要它由 `pm2 <cmd> ecosystem.config.js` 整体托管即可。
+        grep -q -- "ecosystem.config.js" manage.sh 2>/dev/null || say_list
+        continue ;;
     esac
     base=$(basename "$script")
-    case "$base" in
-      *api-server|free-proxy-scanner) ;;
-      *) continue ;;
-    esac
+    # **不设白名单**：任何非 npm 的二进制入口都必须有对应的构建命令。
+    # 此前这里是 `case "$base" in *api-server|free-proxy-scanner)` 的白名单，
+    # 于是 script 写错（如 ./bogus-binary）时命中不到分支、被 continue 跳过，
+    # 门禁打印 ✅ 而实际不拦截（2026-12-08 注入 `./bogus-binary` 实测确认）。
     if ! grep -q -- "-o $base" manage.sh 2>/dev/null; then
       echo "  ecosystem script=$script，但 manage.sh 没有 \`go build -o $base\`"; say_list
     fi
+    if [ ! -d "$(dirname "$script")" ] && [ -n "$(dirname "$script")" ]; then
+      # 相对路径的 script 必须在 cwd 下真实存在（绝对路径由运维自备，跳过）。
+      case "$script" in
+        /*) : ;;
+        *) if [ ! -e "${base}" ] && ! find . -maxdepth 3 -name "$base" -quit 2>/dev/null | grep -q .; then
+             echo "  ecosystem script=$script 在当前仓库内不存在（构建产物名/路径写错？）"; say_list
+           fi ;;
+      esac
+    fi
+    # 二进制入口（api-server 等）：name 必须出现在 manage.sh —— 它正是
+    # `manage.sh health` 自动修复时 `pm2 restart <name>` 的目标。名字不一致
+    # 会让修复重启另一个对象（2026-12-07 的 free-proxy-api 事故）。
     if ! grep -q -- "$name" manage.sh 2>/dev/null; then
       echo "  ecosystem name=$name，但 manage.sh 未引用该进程名（health 修复会重启错对象）"; say_list
     fi
@@ -280,6 +360,38 @@ const apps = require("./ecosystem.config.js").apps;
 for (const a of apps) {
   console.log(JSON.stringify({name:a.name, script:String(a.script||"")}));
 }' 2>/dev/null)
+fi
+
+echo "== 15. 本机进程托管唯一走 pm2（禁止 nohup/pidfile/watchdog 另起一套）=="
+# 2026-12-13 复核：api-server 与前端同时被三套机制争夺——pm2（真正在跑）、
+# start.sh 的 nohup + pids/*.pid（从未运行、pid 全是陈旧值）、manage.sh health
+# 按 pidfile 判定并重启（判「不存在」→ 再拉起一份抢 53361）。详见 ADR-0006。
+# 判据（静态，针对**本仓库自身**；子仓库的 pid 文件由 §12 管）：
+#   1. 仓库内不得有被跟踪的 pids/ 文件；
+#   2. start.sh 不得出现 nohup / pkill / watchdog 等自建托管；
+#   3. manage.sh 不得以 pids/*.pid 作为进程存活判据。
+if [ -n "$(git ls-files pids 2>/dev/null)" ]; then
+  echo "  pids/ 下有被跟踪的 pid 文件（陈旧 pid 会误导状态查询与 health 修复）"; say_list
+fi
+if [ -f start.sh ]; then
+  leaked=$(grep -nE '(^|[^#])\b(nohup|pkill)\b' start.sh 2>/dev/null | grep -vE '^\s*[0-9]+:\s*#' || true)
+  if [ -n "$leaked" ]; then
+    echo "  start.sh 自建进程托管（本机托管唯一走 pm2，见 ADR-0006）："
+    printf '%s\n' "$leaked" | sed 's/^/      /' | head -3
+    say_list
+  fi
+  if grep -qE '^\s*watchdog\(\)|pids/watchdog' start.sh 2>/dev/null; then
+    echo "  start.sh 仍带 watchdog 循环（pm2 的 autorestart 已覆盖该职责）"; say_list
+  fi
+fi
+if [ -f manage.sh ]; then
+  if grep -nE 'pids/api-server\.pid|pidfile=.*pids/' manage.sh 2>/dev/null | grep -qE 'kill -0|cat '; then
+    echo "  manage.sh 以 pids/*.pid 判定进程存活（陈旧 pid 会导致双实例）"; say_list
+  fi
+  # dynamic-proxy-server 已被内置网关取代（18000 无监听），不得回到启动链。
+  if grep -nE '^start_dynamic_proxy\(\)|DP_DIR/dynamic-proxy-server' start.sh 2>/dev/null | grep -q .; then
+    echo "  start.sh 仍在启动 dynamic-proxy-server（已被 api-server 内置网关取代）"; say_list
+  fi
 fi
 
 echo
