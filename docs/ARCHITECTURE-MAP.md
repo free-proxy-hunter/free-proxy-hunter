@@ -19,7 +19,7 @@
                              ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │ 选池层：pool（唯一模块）                                               │
-│   Filter(条件) → ApplyFilter(SQL) → EffectiveQuery(池关系) → 选一条   │
+│   CriteriaForPool(池→条件) → Query(SQL) → Pick(选一条)                 │
 └────────────────────────────┬────────────────────────────────────────┘
                              │
                              ▼
@@ -63,7 +63,7 @@
 ```
 internal/pool/             ← 唯一「池」模块（对外只暴露这几个概念）
   filter.go     Filter / ApplyFilter / Base     条件 → SQL
-  resolver.go   EffectiveQuery                  池嵌套、成员模式 → 候选 SQL
+  resolver.go   CriteriaForPool                 池嵌套、成员模式 → 自洽 Criteria
   criteria.go   【待建】Criteria（选池入参，当前在 gateway/route）
   picker.go     【待建】Picker（游标轮询 + 排除已试 + hot-skip 钩子）
   member.go     【待建】进出规则判定（当前在 worker）
@@ -714,6 +714,9 @@ internal/probe/
 
 - 队列 `next_probe_at` 由评分退避驱动（分越高探得越疏）；两个消费者都
   `ClaimDueProxies`，取走即预占 30 分钟，不会同一轮重复探同一批；
+  （2026-12-08 复核修正：内置 `scheduler` 此前用的是**只读**的 `DueProxies`，
+  与文档承诺不一致——同窗口内外部 keepalive 领走后它仍会把同一批再探一遍。
+  已改为 `ClaimDueProxies` 并加回归测试 `TestRunOnceClaimsDueProxies`。）
 - 外部消费者不再本地判活，而是逐条调 `/api/v1/scanner/probe` 拿判定结论、
   再 `/keepalive/report` 回报——判据、超时、判死/复活规则只有 api-server 一份；
 - 内置 prober 的存在保证「扫描器停机不会让库存停止刷新」。
@@ -886,6 +889,12 @@ pm2 `max_restarts=5` 在重启窗口内打满 → 两节点同时 `errored`、�
 
 ### 12. pm2 托管扫描节点的事故与退出（2026-12-07 深度复盘）
 
+> **本节的执行对象已不存在（2026-12-08）**。§12 讨论的是「在本机托管 scanner」，
+> 而本机从 2026-12-08 起不再运行 scanner（全部迁到远程节点，见 §13）。这一节
+> 保留为历史复盘：其中的 pm2 pid 污染、健康巡检自激循环、supervisor 的
+> `setsid`/`ps`/端口未释放三个坑**仍是有效的教训**，与是否本机托管无关。
+
+
 **现象**：扫描节点每几分钟被停一次，`pm2 list` 显示 `stopped`（有时 `errored`），
 `/healthz` 同时不可达；`pm2 restart` 之后 30~90 秒内又停。
 
@@ -946,3 +955,118 @@ pid 不存在才清理端口并拉起。这一条同时切断了「绑端口失�
 **遗留**：pm2 daemon 的 pid 污染仍影响同一台机器上的其它项目，需要一次
 `pm2 kill` + `pm2 resurrect` 才能彻底清掉，但那会重启所有其它会话的进程，
 **不在本仓库范围内**，留给该机运维决定。
+
+### 13. 扫描节点退出本机：本地构建、远程运行（2026-12-08）
+
+**问题**：扫描节点曾跑在本机（local-server-001，家宽后面），最多两实例。
+扫描一轮是对约 4.4 万候选的并发拨号，它同时吃掉三样**共享**资源：
+
+| 资源 | 后果 |
+|---|---|
+| 路由器 NAT 表 | 2026-11-11、11-12 两次整机 TCP 卡死都源于扫描风暴打满家宽路由 |
+| 本机出口带宽 | 与 api-server / 网关 / 同机其它项目抢带宽 |
+| 本机内存 | scanner 常驻数百 MB，与 k8s、多个爬虫争抢 |
+
+本机的 `proxy-scan-guard` 因此会在 `SYN-SENT > 800` 或 `TIME-WAIT > 15000`
+时**直接杀掉** scanner 进程（见 `docs/scanner-ops-runbook.md`）。也就是说，
+在家宽上跑扫描是「要么打垮路由、要么被 guard 杀掉」的两难。
+
+**决策**：本机只跑 api-server（+ 前端 / 网关），扫描节点一律部署在**具备独立
+公网出口**的远程主机上。本仓库负责「本地构建、远程分发、跨机巡检」。
+
+| 环节 | 落地 |
+|---|---|
+| 构建 | `./manage.sh build:scanner`（`CGO_ENABLED=0` 静态二进制） |
+| 分发 | `./manage.sh deploy:scanner` → `scanner-supervisor.sh deploy`（scp + rename + restart） |
+| 常驻 | 远端 **systemd**（`Restart=always`、`TimeoutStopSec=30`、`LimitNOFILE=65535`） |
+| 巡检 | `scripts/scanner-supervisor.sh check|once`：SSH 判 active + 健康端点 2xx，带冷却才重启 |
+| 回连 | 节点经 WireGuard（`10.13.0.x`）访问 001 的 api-server；健康端点只监听回环，不裸奔公网 |
+
+**⚠️ 事故与红线（2026-12-08）**：第一版把扫描节点放在了 `aigchub-001`
+（阿里云内蒙，承载对外业务的生产服务器）上，实际运行 **12:11:05 → 14:49:36，
+约 2 小时 38 分钟**。这是**严重错误**：扫描是 4.4 万候选的并发拨号，对生产
+服务器的公网声誉、云厂商风控与备案构成真实封禁风险。处置：立即停止并禁用
+远端单元、删除 `/root/fph-node` 与 `~/.free-proxy-hunter`、清掉 DB 里该
+scanner 及其 158 条 metrics；仓库默认节点清单清空，并加生产主机黑名单。
+
+**现行纪律**：
+
+- **默认无节点**。`scanner-supervisor.sh` 的 `nodes()` 默认输出空，未显式
+  设置 `FPH_SCANNER_NODES` 时**不巡检、不部署、不启动**——宁可扫不了，也
+  不误伤生产机。
+- **生产主机黑名单**（`PROD_HOSTS_RE`）：`aigchub-001|aigchub-wg|landui-001|
+  leetcode-001|vps-lax|local-server-001|local-server-002`。`check/status/once/
+  stop/deploy` 全部路径先过 `is_prod_host`，命中即 REFUSED，连 SSH 都不发。
+- **要启用节点**：必须是**专门的、可接受扫描流量的扫描机**（不承载业务），
+  以 `FPH_SCANNER_NODES` 显式声明，格式
+  `名字|SSH主机|systemd单元|远端健康地址|安装目录`。
+- 门禁 **§14d**：默认清单必须为空、文档不得出现生产主机、supervisor 必须
+  带黑名单且在 deploy/once 调用 `is_prod_host`（三者缺一即 exit 1）。
+
+**删掉的路径**（都为「在本机拉起 scanner」）：`start.sh` 的 `start_scanner`
+改为「清本机残留 + 巡检远程」、watchdog 不再重启本机 scanner、`start_keepalive`
+改为不启动；`manage.sh health` 不再探测本机 `:2112/:2113`，改为委托跨机巡检 +
+  检查本机有无 scanner 进程；`scanner-supervisor.sh` 从「本机 setsid/nohup +
+  15s 轮询」重写为「SSH 跨机巡检 + 冷却重启 + deploy」；`arch-check.sh` 新增
+  **§14c**（本机不得启动 scanner）与 **§14d**（生产主机黑名单）。
+
+**验证**（2026-12-08，事故处置后）：
+
+```
+./manage.sh health
+  api-server :53361  OK
+  scanner    未配置节点  OK（默认安全状态：不外发扫描）
+  本机扫描进程 0 个  OK
+  [SUCCESS] 全部健康
+
+./scripts/scanner-supervisor.sh status   → 未配置节点（exit 0）
+FPH_SCANNER_NODES=aigchub-001 时：
+  status → REFUSED（生产服务器黑名单，exit 1）
+  deploy → 拒绝：aigchub-001 在扫描黑名单里（exit 1，未发 SSH）
+./scripts/arch-check.sh --strict → ✅ 无违规（exit 0）
+```
+
+`aigchub-001` 处置后复核：unit 文件已删、`systemctl list-unit-files | grep -c fph`
+= 0、`pgrep -af free-proxy-scanner` 无输出、`:2114` 未监听、`/root/fph-node` 与
+`/root/.free-proxy-hunter` 已不存在。
+
+---
+
+## 二十一、代理池模块边界收紧（2026-12-10）
+
+详见 `docs/adr/0005-pool-module-boundaries.md`。要点：
+
+### 1. `internal/pool` 只剩「选池」五件事
+
+```
+filter.go      条件 → SQL（ApplyFilter/Base）
+conditions.go  条件运算（Intersect）与国家码校验
+criteria.go    Criteria 与 Filter ↔ Criteria ↔ 池实体 的两侧转换
+scope.go       成员形态（condition/manual/hybrid）的语义与 SQL
+resolver.go    池实体 → 自洽 Criteria（CriteriaForPool）、来源池嵌套
+poolquery.go   池的**唯一**查询入口（CandidateIDs/CandidateQuery）
+member.go      进/出池规则的判定（worker 只驱动）
+picker.go      Criteria → 候选查询、游标轮询、随机取样、隧道三阶段
+```
+
+### 2. 搬出去的三件事
+
+| 搬出内容 | 新位置 | 理由 |
+|---|---|---|
+| 池实体缓存 `PoolCache` | `internal/channel/poolcache` | 交付侧的读优化，选池层不该知道池存在哪张表 |
+| 固定代理派发 `FixedProxyPicker` | `internal/advancedproxy` | 独立表/生命周期/计费；不参与条件筛选与判死 |
+| 协议能力表 `TunnelCapableProtocols` | `internal/upstream` | 判断「能否建隧道」的知识属于传输层；隧道三阶段策略**留在** pool |
+
+### 3. 查询入口从两条收成一条
+
+`EffectiveQuery`（旧口径）与 `CriteriaForPool + Query`（新口径）并存，
+导致池详情/预览/体检/进池 worker 与网关/提取接口对同一个池可能给出不同答案。
+**旧口径已删除**，四处调用方全部改走 `CandidateIDs` / `CandidateQuery`（ADR-0005）。
+
+### 4. 同时修掉的对客缺陷
+
+提取接口对「请求条件与池条件互斥」此前返回 `count:0`（静默），
+现在与网关一致：`code=400` + 可操作文案，且区分「客户写法冲突」与
+「池的来源池互斥（配置问题）」两种文案。回归用例：
+`TestPoolExtractContradictoryConditionsReturn400`。
+

@@ -53,7 +53,18 @@ node2: scan --cidr-tasks=false --shard 2/3
 
 ## 4. 部署步骤
 
-### 4.1 编译
+> **🚫 严禁把 scanner 部署到生产服务器（2026-12-08 事故，红线）**。扫描是
+> 4.4 万候选的并发拨号，会对生产机的公网声誉/云厂商风控/备案造成真实封禁
+> 风险。具体主机清单只在 `scripts/scanner-supervisor.sh` 的 `PROD_HOSTS_RE`
+> 一处维护，`deploy/once/check/stop` 命中即 REFUSED、连 SSH 都不发。
+> 曾误在一台承载业务的生产机上跑了约 2h38m，已全部停止清除。
+>
+> **本机也不运行 scanner**（api-server 在本机；家宽后面跑扫描会打满路由 NAT 表、
+> 被 `proxy-scan-guard` 杀掉）。扫描节点必须是**专门的、可接受扫描流量的扫描机**，
+> 以 `FPH_SCANNER_NODES` 显式声明后才启用——默认没有任何节点。
+> 下面是「本地构建、远程部署」的流程；`./manage.sh deploy:scanner` 是它的封装。
+
+### 4.1 编译（本机）与服务端起点
 
 ```bash
 cd free-proxy-scanner
@@ -62,42 +73,76 @@ CGO_ENABLED=0 go build -trimpath -o free-proxy-scanner ./cmd/scanner
 
 `CGO_ENABLED=0` 产出静态二进制，可直接拷到没有 Go 工具链的节点。
 
-### 4.2 首次注册
+api-server 监听 `0.0.0.0:53361`；远程节点要能 reach 到它，推荐经 WireGuard
+回连 `http://10.13.0.1:53361`（不把 API 暴露到公网）。
 
-节点第一次启动需要指定 api-server；服务端会下发 token 并写入本地配置，
-后续启动可以省略：
-
-```bash
-./free-proxy-scanner scan --api-server http://<api-server>:53361 --cidr-tasks=false
-```
-
-### 4.3 常驻（pm2 示例）
+### 4.2 分发到远程节点
 
 ```bash
-pm2 start ./free-proxy-scanner --name free-proxy-scanner \
-  --cwd "$PWD" -- scan --cidr-tasks=false --shard 1/3
-pm2 save
+# 推荐：一条命令完成 构建 → scp → rename → 重启远端单元
+./manage.sh deploy:scanner            # 全部节点
+./manage.sh deploy:scanner <节点名>              # 单个节点
 ```
 
-### 4.4 同一台机器跑多个客户端（验证分片 / 压满本机出口）
-
-scanner 的节点身份和 token 存在 `$HOME/.free-proxy-hunter/config.yml`，同一台
-机器上再起一个实例必须隔离 HOME，否则会复用同一个 scanner ID：
+手工等价步骤：
 
 ```bash
-mkdir -p /home/me/.fph-node2
-cp -a /home/me/.free-proxy-hunter /home/me/.fph-node2/
-# 第二实例用独立配置，避免健康检查端口 2112 冲突
-cp configs/config.yaml /home/me/.fph-node2/config.yaml
-sed -i 's/^  id: .*/  id: test-scanner-02\n  health_port: 2113/' /home/me/.fph-node2/config.yaml
-
-HOME=/home/me/.fph-node2 ./free-proxy-scanner scan \
-  -c /home/me/.fph-node2/config.yaml --cidr-tasks=false --shard 1/2
+scp free-proxy-scanner <host>:/root/fph-node/free-proxy-scanner.new
+ssh <host> "chmod +x /root/fph-node/free-proxy-scanner.new && \
+            mv -f /root/fph-node/free-proxy-scanner.new /root/fph-node/free-proxy-scanner && \
+            systemctl restart fph-scanner"
 ```
 
-两个实例共享同一个外部出口时，分片仍然有效（各自验证不同候选、上报后由
-服务端按 ip:port 去重），但并不增加出口带宽；它主要用于验证分片逻辑或用
-多进程压满本机拨号预算。
+> 必须「写新文件再 `mv` 覆盖」：正在运行的进程持有旧 inode，直接 `scp` 覆盖会
+> 得到 `Text file busy`。
+
+### 4.3 首次注册与常驻（远端 systemd）
+
+节点第一次启动带 `--api-server`，服务端下发 token 并写入远端
+`$HOME/.free-proxy-hunter/config.yml`，之后可省略。远端用 systemd 常驻：
+
+```ini
+[Unit]
+Description=Free Proxy Hunter scanner node (public-list discovery)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/fph-node
+Environment=HOME=/root
+ExecStart=/root/fph-node/free-proxy-scanner scan -c /root/fph-node/config.yaml \
+  --api-server http://10.13.0.1:53361 --cidr-tasks=false --shard 0/1
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+```
+
+健康端点只监听节点回环（`scanner.health_port`，默认 2112，多实例需错开），
+巡检从 001 经 WireGuard SSH 进去查 `curl 127.0.0.1:<port>/healthz`。
+
+### 4.4 多节点 / 多实例
+
+- **多主机**：每台各起一个单元，`--shard i/N` 按节点数切（见 §3）。每台都
+  必须是**专用扫描机**，且要单独加进 `FPH_SCANNER_NODES`。
+- **同一台跑多个实例**（仅用于验证分片或压满该机出口；同样只能是专用扫描机）：
+  必须隔离 `HOME`，否则复用同一个 scanner ID：
+
+```bash
+mkdir -p /root/.fph-node2
+cp -a /root/.free-proxy-hunter /root/.fph-node2/
+# 独立配置，避免健康端口 2112 冲突
+sed -i 's/^  health_port: .*/  health_port: 2113/' /root/.fph-node2/config.yaml
+HOME=/root/.fph-node2 ./free-proxy-scanner scan \
+  -c /root/.fph-node2/config.yaml --cidr-tasks=false --shard 1/2
+```
+
+节点清单里加一行 `名字|host|单元名|http://127.0.0.1:2113/healthz|安装目录`。
 
 ### 4.5 节点前置条件
 
@@ -105,9 +150,9 @@ HOME=/home/me/.fph-node2 ./free-proxy-scanner scan \
   “与自己不同的公网 IP”。出口被透明代理拦截、或节点本身无法出公网的，会在
   日志里表现为 `scanner_ip` 为空 / `precheck_pass=0` / `ports_open` 很高但
   `proxies_validated=0`，这类节点不会产生有效产出，不要部署。
-- **并发按出口能力配置**。默认 40（`scan.published_list_concurrency`）。家宽
-  共享出口上 100 并发会打出 1600+ SYN-SENT，可能触发本机 `proxy-scan-guard`
-  杀进程；独立带宽节点可以调高。
+- **并发按出口能力配置**。默认 40（`scan.published_list_concurrency`）。**家宽
+  共享出口不要部署扫描节点**——100 并发会打出 1600+ SYN-SENT，打满路由 NAT 表
+  （这是「本机不运行 scanner」的根因）；专线/独立带宽的扫描机按出口能力调。
 - **出口 IP 不能被 NAT 成同一个**。如果节点与目标代理在同一个 NAT 后面，
   出口 IP 比对会失效。
 

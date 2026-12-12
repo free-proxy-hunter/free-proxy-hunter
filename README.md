@@ -22,7 +22,10 @@
 跨仓库文档（`docs/`）、验证记录（`goal-evidence/`）。
 
 三个脚本的路径都由**脚本自身位置**推导（`$(dirname ...)` / `__dirname`），
-换机器或换目录不用改；`logs/`、`pids/`、`*.out`、本地数据快照均已 gitignore。
+换机器或换目录不用改；`logs/`、`*.out`、本地数据快照均已 gitignore。
+**本机进程托管唯一走 pm2**（`ecosystem.config.js` 是唯一配置来源），
+`start.sh` 只做「构建缺失二进制 + `pm2 startOrReload`」，不再用 nohup/pid 文件
+（见 `docs/adr/0006-process-supervision-one-way.md`）。
 
 ### api-server 内部模块划分
 
@@ -36,7 +39,8 @@ channel/        渠道代理（对外交付入口：HTTP / SOCKS5 / 提取）
   session/      粘性会话租约
   health/       上游健康记忆（hot-skip）
   fee/          扣费适配
-pool/           唯一的「条件 → SQL」翻译 + 选池（filter/picker/resolver）
+pool/           唯一的「条件 → SQL」翻译 + 条件合并（交集）+ 选池
+                （filter/conditions/resolver/picker/fixedproxy/poolcache）
 probe/          探活（唯一模块，见 docs/ARCHITECTURE-MAP.md §十九）
   availability/ 纯规则：判死/复活/评分/退避（零依赖）
   check/        复验结果写回（唯一）
@@ -53,20 +57,32 @@ worker/         周期作业（复验调度、进出池规则、保留期清理�
 ## 快速开始
 
 ```bash
-./manage.sh build     # 构建 api-server / scanner（前端依赖）
-./start.sh            # 启动全部服务（pm2）+ scanner 监督器
-./manage.sh status    # 查看状态
-./manage.sh health    # 健康巡检（探测 api-server / scanner 端点）
+./manage.sh build          # 构建 api-server / scanner（前端装依赖）
+./start.sh                 # 启动本机服务（api-server / 前端）+ 巡检远程扫描节点
+./manage.sh status         # 查看本机 pm2 进程 + 远程扫描节点状态
+./manage.sh health         # 健康巡检（api-server + 远程扫描节点 + 本机无 scanner 进程）
+./manage.sh deploy:scanner # 构建扫描器并分发到远程节点、重启远端单元
 ```
 
-> **扫描节点不由 pm2 托管**。2026-12-07 实测 pm2 v7 daemon 的 pid 状态污染会
-> 反复停掉正常运行的 scanner（且波及同机其它项目），扫描节点改由
-> `scripts/scanner-supervisor.sh` 独立监督（15s 轮询、pid 文件、优雅拉起）。
-> 详见 `docs/ARCHITECTURE-MAP.md` §二十·12。
+> **🚫 严禁把 scanner 部署到生产服务器（2026-12-08 事故，红线）**。扫描是对
+> 公网约 4.4 万候选的并发拨号，会对生产机的公网声誉/云厂商风控/备案造成真实
+> 封禁风险。曾误在一台承载业务的生产机上跑了约 2h38m，已全部停止清除。
+> 主机黑名单只在 `scripts/scanner-supervisor.sh` 的 `PROD_HOSTS_RE` 维护，
+> `deploy/once/check/stop` 命中即 REFUSED、连 SSH 都不发；门禁 §14d 拦截回潮。
+>
+> **本机也不运行 scanner**。放在家宽后面会吃满路由器 NAT 表、本机内存与出口
+> 带宽（历史上两次整机 TCP 卡死都源于此），本机 `proxy-scan-guard` 也会在
+> SYN-SENT>800 时直接杀进程。扫描节点必须是**专门的、可接受扫描流量的扫描机**，
+> 由远端 systemd（`Restart=always`）常驻；本仓库只负责「本地构建、远程分发、
+> 跨机巡检」。**默认不配置任何节点**，未设 `FPH_SCANNER_NODES` 时不外发扫描。
+> 详见 `docs/ARCHITECTURE-MAP.md` §二十·13。
 
 ```bash
-scripts/scanner-supervisor.sh start|stop|status|once
+scripts/scanner-supervisor.sh status|check|once|start|stop|deploy [节点名]
 ```
+
+启用节点时用 `FPH_SCANNER_NODES` 显式声明（默认空），格式
+`名字|SSH 主机|systemd 单元|远端健康地址|安装目录`，主机必须是专用扫描机。
 
 ## 使用隧道代理
 
