@@ -116,7 +116,8 @@ go mod graph | grep cycle             # 环检测
   （共享库放装配仓库）、`0003-gate-is-enforced`（门禁违规即失败）、
   `0004-pool-criteria-intersection`（池条件与请求条件取交集）、
   `0005-pool-module-boundaries`（池模块边界收紧）、
-  `0006-process-supervision-one-way`（本机托管唯一走 pm2）。
+  `0006-process-supervision-one-way`（本机托管唯一走 pm2）、
+  `0007-validate-mode-conditions`（模式类条件写错必须 400 而非静默空池）。
 
 ### 4.5 新人/新会话上手路径
 `README.md` → `ARCHITECTURE.md` §7 落位速查表 → 目标包的 `doc.go`。
@@ -135,7 +136,7 @@ go mod graph | grep cycle             # 环检测
 | 5 | 契约仓库 `free-proxy-contracts` | 不存在（阶段 3 才需要） | 触发时再建 |
 | 6 | `shared` 独立仓库 + 版本化 | 在装配仓库内（本地 replace，见 ADR-0002） | 需要独立发布时再拆 |
 | 7 | CI 门禁 | 本地 `scripts/check.sh`（含 arch-check --strict） | 维持；无远端 CI 时靠本地 + 值守 |
-| 8 | `docs/adr/` | ✅ 已建（0001~0006） | 每个跨仓库决策一篇 |
+| 8 | `docs/adr/` | ✅ 已建（0001~0007） | 每个跨仓库决策一篇 |
 | 9 | 二进制/调试残留入库 | ✅ arch-check §12 拦截，历史残留已清 | 保持 0 |
 
 > 顺序很重要：**先把规则和门禁立起来，再谈拆仓库**。

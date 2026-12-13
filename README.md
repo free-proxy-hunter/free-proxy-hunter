@@ -51,6 +51,14 @@ fixedproxy/     客户托管固定代理（独立表 + 优先派发 + 按天计�
 worker/         周期作业（复验调度、进出池规则、保留期清理等）
 ```
 
+scanner 侧（`free-proxy-scanner/internal/scanner/`）的发现策略：
+
+```
+recheck/        补扫：上一轮命中候选的索引与验证预算（命中率 8~15%）
+source/         公开列表源（50 个，含 proxyspace / proxy-list.download / hideip.me）
+validator/      发现准入（唯一判据：能不能当通用代理用）
+```
+
 > 目录名与 `docs/ARCHITECTURE.md` §7 落位表一一对应；`gateway/`、`poolcheck/`、
 > `proxytest/` 是 2026-12-04 前的旧名，已分别改为 `channel/` 与 `probe/{check,verifier}`。
 
@@ -108,7 +116,8 @@ curl -k -x "socks5h://$KEY:country=CN@127.0.0.1:53364" https://example.com/
 **注意**：条件必须写在**代理 URL 的密码位**或 `X-Proxy-*` 请求头；
 挂在目标 URL 的 query（`https://target?a=1&country=US`）**不会**被当成选池条件。
 
-## 文档
+## 文档与回归
 
-- `docs/` — 架构与历史计划
+- `docs/` — 架构与历史计划（规则是 `ARCHITECTURE.md`，决策在 `docs/adr/`）
 - `goal-evidence/` — 每轮改动的实测证据（推荐先看 `tunnel-gateway-audit-2026-11-29.md`）
+- `tests/e2e/` — 对客池 API 黑盒回归：`tests/e2e/run.sh`（改 pool/channel 后必跑）

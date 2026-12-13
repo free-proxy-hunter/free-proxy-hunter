@@ -1070,3 +1070,48 @@ picker.go      Criteria → 候选查询、游标轮询、随机取样、隧道�
 「池的来源池互斥（配置问题）」两种文案。回归用例：
 `TestPoolExtractContradictoryConditionsReturn400`。
 
+
+---
+
+## 二十二、模式类条件校验与对客回归（2026-12-13）
+
+详见 `docs/adr/0007-validate-mode-conditions.md`、`tests/e2e/`、
+`goal-evidence/architecture-and-source-efficiency-2026-12-13.md`。
+
+### 1. 条件分两类，错误语义必须分开
+
+| 条件类型 | 例子 | 写错时 | 为什么 |
+|---|---|---|---|
+| **可枚举（模式类）** | `protocol=ftp`、`country=USA`、`auth_state=noslved` | **400 + 改法提示** | 该取值根本不存在，永远匹配不到；回「没货」会让客户去排查库存 |
+| 自由文本 / 数值 | `city=Seattle`、`min_speed=2000` | 空结果 | 语义合法，只是当下无候选 |
+
+`pool.ValidateCountries` / `CanonicalProtocols` / `ValidateAuthStates` 是
+这一类的**唯一**实现与文案，网关、提取、列表、动态、统计、国家目录全部调用。
+`https`/`http_proxy`/`socks4a` 是**等价别名**，归一后参与选池（不是报错）。
+
+### 2. 自检端点 `proxy.self` 必须与真实派发同判据
+
+- 固定代理抢跑只在「无条件全池」请求时发生（`hasExplicitCriteria`）；
+- 条件写错时回 `condition_error`，而不是只回 `available:false`。
+
+### 3. 对客池 API 要有黑盒回归框架
+
+`tests/e2e/`（39 条硬断言）覆盖：三入口同条件语义、互斥条件 400 文案、
+统计口径一致性、鉴权、条件写错、协议别名。它是「单元测试全绿但对客语义
+漂移」这一类问题的唯一防线（ADR-0004/0005 两次事故均由此类问题引发）。
+
+### 4. 发现层的取源策略：源够、验证算力不够
+
+`cmd/diag/source_roi` 对 50 个源抽样 68k 候选实测：总命中率 2.2%，头部源
+（vakhov-socks4 23.8%、gproxynet-http 14.7%、stormsia-http 13.5%）远高于
+长尾。因此验证预算按 ROI 分配：
+
+```
+拉取：全量（各源窗口偏移跨轮持久化，保证长列表尾部也能轮到）
+验证：recheck.Budget(workers) 只验队头的一批
+补扫：上一轮命中候选（内存索引）在下一轮开始前先验一遍（命中率 8~15%）
+```
+
+这三件事都落在 `scanner/internal/scanner/recheck` 与
+`ip_scanner_list.go` / `ip_task_pool_stats.go`，**不需要再靠「跑更多 CIDR
+任务」提升产出**。

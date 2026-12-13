@@ -125,8 +125,14 @@ HTTP 路由集中在 `router/routes_*.go`；请求/响应结构体集中在 `han
 | 版本库卫生 | `./scripts/arch-check.sh --strict` §12 | 无二进制/pid |
 | 前端类型 | `./scripts/check.sh`（`tsc --noEmit`） | 0 错误 |
 | 进程托管唯一 | `./scripts/arch-check.sh --strict` §15 | 只走 pm2（ADR-0006） |
+| **对客池 API 回归** | `tests/e2e/run.sh`（39 条硬断言） | 0 失败（改 pool/channel/handler/pool 后必跑） |
 
 **新增功能必须带测试**。修 bug 必须带回归测试（先在测试里复现，再修）。
+
+> **对客契约的回归要有独立于单元测试的黑盒面**：`tests/e2e/` 直接打运行中的
+> 实例（网关 / 提取 / SOCKS5 三入口同语义、条件写错的 400 文案、统计口径
+> 一致性），它抓的是「单元测试都绿、但对客语义已经漂移」这一类问题——
+> ADR-0004/0005 两轮对客事故都是这样发现的。用例只读、不写库（见 `tests/e2e/README.md`）。
 
 > 门禁只有在 `--strict` 下才真正拦人：不带参数时 arch-check 只打印清单、
 > 恒返回 0（2026-12-07 踩过，见 `docs/adr/0003-gate-is-enforced.md`）。
@@ -158,6 +164,7 @@ HTTP 路由集中在 `router/routes_*.go`；请求/响应结构体集中在 `han
 |---|---|
 | 新的协议探测/握手 | `api-server/internal/upstream`；两端都要用的下沉 `shared/` |
 | 新的选池条件 | `api-server/internal/pool/filter.go`（唯一翻译层） |
+| 新的**模式类**条件（可枚举取值，如协议/认证状态） | `api-server/internal/pool/conditions.go`（`CanonicalProtocols`/`ValidateAuthStates`，写错必须 400，见 ADR-0007） |
 | 条件之间的合并语义（交集/并集） | `api-server/internal/pool/conditions.go`（`Intersect`） |
 | 池实体 → 自洽选池条件 | `api-server/internal/pool/resolver.go`（`CriteriaForPool`） |
 | 池的「有哪些代理」（计数/预览/体检/进池） | `api-server/internal/pool/poolquery.go`（`CandidateIDs`/`CandidateQuery`，**不要自己拼**） |
@@ -170,9 +177,10 @@ HTTP 路由集中在 `router/routes_*.go`；请求/响应结构体集中在 `han
 | 新的判死/复活规则 | `api-server/internal/probe/availability`（零依赖纯规则） |
 | 新的对外接口 | `api-server/internal/router/routes_*.go` + `handler/<领域>_*.go` |
 | 新的周期作业 | `api-server/internal/worker/<作业名>.go` |
-| 新的扫描策略 | `scanner/internal/scanner/<策略名>/` |
+| 新的扫描策略 | `scanner/internal/scanner/<策略名>/`（如补扫 `scanner/internal/scanner/recheck`） |
 | 新的管理页面 | `webpage/src/pages/<领域>/`，逻辑进 `src/hooks/` |
 | 部署/运维脚本 | 本仓库 `scripts/` |
+| 对客池 API 的回归用例 | 本仓库 `tests/e2e/test_pool_api.py`（新增入口/条件必须加一条硬断言） |
 
 > 表里没有的，先判断它属于「领域规则 / 基础设施 / 平台工具 / 用例编排」，
 > 再按 §2.1 落位。**不要新建含糊的 `utils` / `common` / `helpers` 包。**

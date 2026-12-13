@@ -24,3 +24,5 @@ goal-evidence/list-scan-*.txt
 goal-evidence/scan-reprobe.txt
 goal-evidence/expose-usable.txt
 goal-evidence/loopback-not-usable.txt
+# 对客回归框架的 Python 缓存
+tests/e2e/__pycache__/
