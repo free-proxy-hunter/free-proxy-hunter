@@ -1,4 +1,12 @@
-# 国外 VPS 部署（vps-lax）
+# 生产部署（vps-lax）
+
+> **本服务的 prod 环境只有一台：洛杉矶 `vps-lax`（`192.238.245.22`）。**
+> 2026-12-16 曾发生过一次真实生产事故：整站（api-server + MySQL + 前端）被错放到
+> 阿里云 `aigchub-001` 上，抢占了 `fph.zhaixingren.cn:8443` 公网入口。该部署已于
+> 同日全量拆除（systemd 单元、docker 容器、`/opt/fph`、安全组 8443 放行、DNS
+> 记录全部清理）。**`aigchub-001` 是承载几十个既有站点的业务机，永远不得再部署
+> 本服务**；`scripts/deploy-vps.sh` 已加主机白名单，`VPS_HOST` 不是 `vps-lax`
+> 会直接退出且不发 SSH（见 §7）。
 
 本文记录 free-proxy-hunter 整站部署到**国外 VPS**（`vps-lax`，洛杉矶
 `192.238.245.22`）的形态、步骤与红线。与 `distributed-scanning.md` 的
@@ -19,6 +27,10 @@
 >
 > 当前形态按「公网 IP + 高位端口、不开 TLS」部署。明文 HTTP 下登录 token
 > 走明文传输，**仅适合自用**；对外分享前应套 TLS（见 §5）。
+>
+> **没有带域名的高位端口入口**。历史上一度存在 `https://fph.zhaixingren.cn:8443`
+> （aigchub-001 上 api-server 直出 HTTPS、无反向代理），已在 2026-12-16 拆除，
+> 不要按照记忆或旧文档去连它。
 
 ## 2. 运行时布局
 
@@ -93,3 +105,32 @@ vps-lax 在 `scripts/scanner-supervisor.sh` 的 `PROD_HOSTS_RE`、
 `scripts/arch-check.sh` 的 `PROD` 黑名单里——**它不能跑 scanner**（对公网
 4.4 万候选并发拨号会伤及该机公网声誉/备案）。本文部署的应用本体不受此限，
 但**不要把 scanner 进程搬上这台机**。
+
+## 7. 生产环境唯一性（2026-12-16 事故纪）
+
+**事故**：2026-12-14，整站（api-server + 容器 MySQL + 前端静态）被部署到了
+阿里云 `aigchub-001`（乌兰察布，公网 `8.130.35.126`），并以
+`https://fph.zhaixingren.cn:8443` 对外。那台机同时承载几十个站点（nginx 80/443
+上的 `*.aigchub.vip` / `*.myaigchub.cn` / `*.zhaixingren.cn` 业务）与一堆业务
+容器；FPH 在其上属于「挤占生产机资源 + 占用公网入口 + 埋下扫描误伤/备案风险」
+三重事故。找到时的实证：`fph-api` systemd 单元、`fph-mysql` 容器、`/opt/fph`
+（340M 库数据）、8443 安全组放行、`fph` A 记录指向 8.130.35.126。
+
+**处置（2026-12-16，已全部完成并复核）**：
+
+| 对象 | 处置 | 复核结果 |
+|---|---|---|
+| `fph-api.service` | stop + disable + 删 unit + `daemon-reload` | `list-unit-files \| grep fph` = 0 |
+| `fph-mysql` 容器 | stop + rm | `docker ps -a \| grep fph` = 0 |
+| `/opt/fph` | `rm -rf`（库里 43850 条代理先 dump 到本机留档） | 目录不存在 |
+| 安全组 8443 放行 | `RevokeSecurityGroup`（规则 `sgr-0jl65vi5w5gyc1950ma8`） | 8443 规则 0 条 |
+| DNS `fph.zhaixingren.cn` | `alidns DeleteDomainRecord`（`2132475038803864576`） | 显式记录已删；名字仍会经 zone 里的通配 `* → 8.130.35.126`（服务于 `www`/`origin-*` 等既有站点，**不能删**）解析到该机，但 8443 端口已无监听且安全组已撤，外网实测不可达 |
+
+**现行纪律**：
+
+- **prod 唯一**：`vps-lax` 一台。`scripts/deploy-vps.sh` 顶部 `ALLOWED_HOSTS='vps-lax'`，
+  `VPS_HOST` 不匹配立即 exit 1（实测 `VPS_HOST=aigchub-001` → 拒绝，未发 SSH）。
+- **aigchub-001 / aigchub-wg / landui-001 / leetcode-001 / local-server-00x**
+  在 scanner 黑名单里（见 §6），业务部署同样不得落上去。
+- 以后任何「找台机器先跑起来看看」的临时部署，一律先确认目标不在上述名单内；
+  **宁可先在本机 53361/53362 联调，也不要碰既有业务机**。

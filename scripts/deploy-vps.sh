@@ -23,6 +23,15 @@
 #   scripts/deploy-vps.sh --dump-db      # 额外用本机 K8s MySQL 重导远端库（覆盖！）
 #
 # 目标主机默认 vps-lax（~/.ssh/config 已有免密），可用 VPS_HOST 覆盖。
+#
+# ## 生产环境唯一性（2026-12-16 事故后新增红线）
+#
+# 本服务的 **prod 环境只有洛杉矶 vps-lax（192.238.245.22）一台**。
+# 曾经把整站（api-server + MySQL + 前端）错放到阿里云 aigchub-001 上，
+# 抢了 `fph.zhaixingren.cn:8443` 这个公网入口，是一件真实的生产事故；
+# 该机部署已于 2026-12-16 全量拆除（systemd/容器/目录/安全组/DNS 均清理）。
+# **aigchub-001 是既有业务机（托管几十个站点与容器），永远不得再放本服务。**
+# 下面的白名单是机械防护：VPS_HOST 不在白名单内直接退出，不发起任何 SSH。
 
 set -euo pipefail
 
@@ -30,6 +39,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST="${VPS_HOST:-vps-lax}"
 WEB_PORT="${VPS_WEB_PORT:-18080}"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+
+# 允许部署的目标主机别名（唯一生产机）。
+ALLOWED_HOSTS='vps-lax'
+if [[ " $ALLOWED_HOSTS " != *" $HOST "* ]]; then
+  printf '\033[1;31m✗ 拒绝部署：%s 不是本服务的生产机\033[0m\n' "$HOST" >&2
+  printf '  允许的目标：%s（洛杉矶 192.238.245.22）\n' "$ALLOWED_HOSTS" >&2
+  printf '  aigchub-001 等既有业务机禁止部署本服务。\n' >&2
+  exit 1
+fi
 
 MODE="both"
 DUMP_DB=0

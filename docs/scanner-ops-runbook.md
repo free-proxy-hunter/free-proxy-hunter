@@ -3,11 +3,14 @@
 > 来源：本轮在活系统上查出的 11 个真实缺陷。每条给出**症状 → 根因 → 快查命令**。
 > 症状描述都取自实际日志/数据库观测。
 >
-> **2026-12-08 起 scanner 不再跑在本机**：api-server 在 001，扫描节点在远程主机
-> （当前 `aigchub-001`，systemd 单元 `fph-scanner`，经 WireGuard 回连）。下文
-> 里 `pm2 list`/`~/.pm2/logs` 的快查命令属于**旧的本机托管形态**，在远程节点上
-> 对应换成 `systemctl status fph-scanner` 与 `journalctl -u fph-scanner -f`；
-> 本机的对应巡检是 `./manage.sh health` 与 `scripts/scanner-supervisor.sh status`。
+> **2026-12-08 起 scanner 不再跑在本机**：api-server 在 001，扫描节点只允许是
+> **专门的扫描机**。**不要再把 `aigchub-001` 当成扫描节点**——那台机在
+> `PROD_HOSTS_RE` 黑名单里，`deploy/once` 会直接 REFUSED；本段此前写的「当前
+> `aigchub-001`」属已清理的事故现场（见 `docs/ARCHITECTURE-MAP.md` §二十·13 与
+> `docs/vps-deployment.md` §7）。下文里 `pm2 list`/`~/.pm2/logs` 的快查命令属于
+> **旧的本机托管形态**，在远程节点上对应换成 `systemctl status <单元>` 与
+> `journalctl -u <单元> -f`；本机的对应巡检是 `./manage.sh health` 与
+> `scripts/scanner-supervisor.sh status`。
 > 背景见 `docs/ARCHITECTURE-MAP.md` §二十·13。
 
 ---

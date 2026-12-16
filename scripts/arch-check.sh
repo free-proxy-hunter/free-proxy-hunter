@@ -298,6 +298,31 @@ if [ -f scripts/scanner-supervisor.sh ]; then
   fi
 fi
 
+echo "== 14e. 业务部署只能落在 prod 主机（vps-lax），不得落到既有业务机 =="
+# 2026-12-16 事故：整站（api-server + 容器 MySQL + 前端）被部署到 aigchub-001，
+# 抢了 fph.zhaixingren.cn:8443 对外入口，那台机同时承载几十个站点与业务容器。
+# 处置见 docs/vps-deployment.md §7。判据（静态）：
+#   1. deploy-vps.sh 必须有主机白名单，且只允许 vps-lax；
+#   2. server-url.txt 不得再把已拆除的入口当入口（文档里的警示性叙述不算）。
+if [ -f scripts/deploy-vps.sh ]; then
+  if ! grep -q "ALLOWED_HOSTS" scripts/deploy-vps.sh 2>/dev/null; then
+    echo "  deploy-vps.sh 缺少主机白名单（须拒绝非 vps-lax 的目标）"; say_list
+  else
+    allowed=$(sed -n "s/^ALLOWED_HOSTS='\(.*\)'$/\1/p" scripts/deploy-vps.sh 2>/dev/null)
+    if [ "$allowed" != "vps-lax" ]; then
+      echo "  deploy-vps.sh 白名单不是唯一 prod（当前：'${allowed:-未定义}'）"; say_list
+    fi
+  fi
+fi
+if [ -f server-url.txt ]; then
+  leaked=$(grep -nE 'fph\.zhaixingren\.cn:8443|8\.130\.35\.126' server-url.txt 2>/dev/null)
+  if [ -n "$leaked" ]; then
+    echo "  server-url.txt 仍在声明已拆除的 aigchub-001 入口（prod 应为 vps-lax：18080）："
+    printf '%s\n' "$leaked" | sed 's/^/      /' | head -3
+    say_list
+  fi
+fi
+
 echo "== 14. 部署脚本与 pm2 配置必须一致（构建产物名 / 进程名）=="
 # 2026-12-07 实测两处不一致：
 #   1. manage.sh build:scanner 输出 `scanner`，而 pm2 加载 `./free-proxy-scanner`

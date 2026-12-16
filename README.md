@@ -70,6 +70,7 @@ validator/      发现准入（唯一判据：能不能当通用代理用）
 ./manage.sh status         # 查看本机 pm2 进程 + 远程扫描节点状态
 ./manage.sh health         # 健康巡检（api-server + 远程扫描节点 + 本机无 scanner 进程）
 ./manage.sh deploy:scanner # 构建扫描器并分发到远程节点、重启远端单元
+./manage.sh publish:scanner # 交叉编译四平台二进制到 api-server 下载目录（控制台一键接入用）
 ```
 
 > **🚫 严禁把 scanner 部署到生产服务器（2026-12-08 事故，红线）**。扫描是对
@@ -77,6 +78,14 @@ validator/      发现准入（唯一判据：能不能当通用代理用）
 > 封禁风险。曾误在一台承载业务的生产机上跑了约 2h38m，已全部停止清除。
 > 主机黑名单只在 `scripts/scanner-supervisor.sh` 的 `PROD_HOSTS_RE` 维护，
 > `deploy/once/check/stop` 命中即 REFUSED、连 SSH 都不发；门禁 §14d 拦截回潮。
+>
+> **🚫 严禁把本服务部署到 `vps-lax` 以外的主机（2026-12-16 事故，红线）**：
+> 本服务的 prod 只有一台，洛杉矶 `vps-lax`（`192.238.245.22:18080`）。事故经过：
+> 一次生产事故曾把整站（api-server + 容器 MySQL + 前端）错放到阿里云既有业务机，
+> 抢占了 `fph.zhaixingren.cn:8443` 公网入口——那台机承载几十个站点与业务容器。
+> 该部署已全量拆除（systemd/容器/目录/安全组/DNS），详见 `docs/vps-deployment.md` §7。
+> `scripts/deploy-vps.sh` 顶部的白名单 `ALLOWED_HOSTS` 只放行 prod 那一台，
+> 其它目标一律禁止、直接 exit 1 且不发 SSH；门禁 §14e 拦截回潮；aigchub-001 严禁再部署。
 >
 > **本机也不运行 scanner**。放在家宽后面会吃满路由器 NAT 表、本机内存与出口
 > 带宽（历史上两次整机 TCP 卡死都源于此），本机 `proxy-scan-guard` 也会在
