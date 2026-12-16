@@ -46,6 +46,14 @@
 > `admin/agent-email/sso` 三个主站，`server_name` 按主机名分流，fph 只占自己的
 > `fph.zhaixingren.cn` 名字，互不干扰。
 >
+> **旧 IP 的 TLS 兜底（2026-12-17）**：`zhaixingren.cn` 有一条通配 `* → 8.130.35.126`
+> （aigchub-001），不能删（几十个既有子域共用）。DNS 切换后，客户端在 TTL(600s) 内
+> 可能仍解析到旧 IP，而 aigchub-001 的 443 首个 server（默认）用的是 `aigchub.vip`
+> 证书，**已于 2026-08-13 过期** → 落到旧 IP 的 fph 请求会报「证书过期」。已在该机
+> 加独立兜底块 `/etc/nginx/conf.d/fph-sni-fallback.conf`（`server_name
+> fph.zhaixingren.cn` + 有效 `*.zhaixingren.cn` 证书 2027-03-14 + 静态迁移提示页，
+> **不做 302 到同域名以免缓存期循环**）。不改任何既有站点；实测既有站点回环 200。
+>
 > **历史**：一度存在 `https://fph.zhaixingren.cn:8443`（aigchub-001 上 api-server
 > 直出 HTTPS、无反向代理），已在 2026-12-16 拆除，不要按照记忆或旧文档去连它。
 >
