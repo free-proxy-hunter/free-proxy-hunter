@@ -145,4 +145,12 @@ health=$(curl -s -m10 "http://$API_IP:$WEB_PORT/health" || true)
 code=$(curl -s -m10 -o /dev/null -w '%{http_code}' "http://$API_IP:$WEB_PORT/")
 [ "$code" = "200" ] || fail "前端首页异常 HTTP $code"
 
-step "完成：http://$API_IP:$WEB_PORT"
+# 域名 HTTPS 入口（fph.zhaixingren.cn，nginx 443 直出）。本机出口可能有透明代理
+# 干扰 TLS/SSH，失败只告警不阻断；以 IP:18080 的直连结果为准。
+dom_code=$(curl -s -m15 -o /dev/null -w '%{http_code}' "https://fph.zhaixingren.cn/" || true)
+dom_health=$(curl -s -m15 "https://fph.zhaixingren.cn/health" || true)
+if [ "$dom_code" = "200" ] && [ "$dom_health" = '{"status":"ok"}' ]; then
+  step "完成：https://fph.zhaixingren.cn/（域名 HTTPS 入口正常）"
+else
+  step "完成：http://$API_IP:$WEB_PORT（域名 HTTPS 入口未确认：HTTP $dom_code，可能本机出口代理干扰）"
+fi

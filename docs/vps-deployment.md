@@ -17,28 +17,42 @@
 
 | 入口 | 地址 |
 |---|---|
-| 控制台（前端） | `http://192.238.245.22:18080/` |
-| API（经 nginx 反代） | `http://192.238.245.22:18080/api/...` |
-| 健康检查 | `http://192.238.245.22:18080/health` |
+| **主入口（域名 HTTPS）** | **`https://fph.zhaixingren.cn/`** |
+| 控制台（前端，兼容入口） | `http://192.238.245.22:18080/` |
+| API（经 nginx 反代） | `https://fph.zhaixingren.cn/api/...` 或 `http://192.238.245.22:18080/api/...` |
+| 健康检查 | `https://fph.zhaixingren.cn/health` |
 
-> **不走 80/443**：该机上 80/443 是 `*.myaigchub.cn` 的 TLS 主站（nginx 走
-> `proxy_protocol`，admin/agent-email/sso 三个站点），改动会影响别的业务。
-> 本应用统一在 **18080** 独立 `server` 块里，互不干扰。
+> **域名入口（2026-12-17 新增）**：DNS `fph.zhaixingren.cn → 192.238.245.22`
+> （阿里云 alidns，A 记录 `2133233895578557440`），洛杉矶本机 nginx 在 **443**
+> 上直出 HTTPS（**同机终点，不是跨机反向代理**），`/etc/nginx/sites-enabled/fph-443.conf`。
+> 证书由本机 certbot（webroot）签发：`/etc/letsencrypt/live/fph.zhaixingren.cn/`，
+> 有效期至 2027-03-16，`certbot.timer` 自动续期。80 端口另有 `fph-80.conf`
+> 只做 `301 → https` 并承载 ACME http-01 挑战（webroot `/var/www/html`）。
 >
-> 当前形态按「公网 IP + 高位端口、不开 TLS」部署。明文 HTTP 下登录 token
-> 走明文传输，**仅适合自用**；对外分享前应套 TLS（见 §5）。
+> **它与 18080 的关系**：同一个 nginx、同一个 `/opt/fph/web`、同一个 api-server，
+> 443 是**新增**的 TLS 入口，18080 原样保留（兼容旧链接）。
 >
-> **没有带域名的高位端口入口**。历史上一度存在 `https://fph.zhaixingren.cn:8443`
-> （aigchub-001 上 api-server 直出 HTTPS、无反向代理），已在 2026-12-16 拆除，
-> 不要按照记忆或旧文档去连它。
+> **不碰 `*.myaigchub.cn` 的 80/443**：那台机上 80/443 另有
+> `admin/agent-email/sso` 三个主站，`server_name` 按主机名分流，fph 只占自己的
+> `fph.zhaixingren.cn` 名字，互不干扰。
+>
+> **历史**：一度存在 `https://fph.zhaixingren.cn:8443`（aigchub-001 上 api-server
+> 直出 HTTPS、无反向代理），已在 2026-12-16 拆除，不要按照记忆或旧文档去连它。
+>
+> **本机出口有透明代理**（路由 `198.18.0.1`）：本机直连洛杉矶的 SSH/TLS 可能被
+> 干扰（看到的是代理自身的假证书/假主机指纹）。判定部署是否生效请从干净出口
+> （如 aigchub-001）复核，或经 `ssh -A aigchub-001 → ssh vps-lax` 跳板运维。
 
 ## 2. 运行时布局
 
 ```
-浏览器 ──http 18080──► nginx（server_name _）
-                          ├─ location /        → /opt/fph/web（vite 构建的静态站）
-                          ├─ location /api/    → 127.0.0.1:53361 (api-server)
-                          └─ location /health  → 127.0.0.1:53361
+浏览器 ──https 443 (fph.zhaixingren.cn)──┐
+浏览器 ──http  18080（兼容）────────────┤
+                                        ▼
+                              nginx（同机终点，非跨机代理）
+                                  ├─ location /        → /opt/fph/web（vite 构建的静态站）
+                                  ├─ location /api/    → 127.0.0.1:53361 (api-server)
+                                  └─ location /health  → 127.0.0.1:53361
                                                      │
                                    api-server（systemd fph-api，:53361）
                                                      │
