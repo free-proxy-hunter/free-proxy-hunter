@@ -26,8 +26,18 @@
 > （阿里云 alidns，A 记录 `2133233895578557440`），洛杉矶本机 nginx 在 **443**
 > 上直出 HTTPS（**同机终点，不是跨机反向代理**），`/etc/nginx/sites-enabled/fph-443.conf`。
 > 证书由本机 certbot（webroot）签发：`/etc/letsencrypt/live/fph.zhaixingren.cn/`，
-> 有效期至 2027-03-16，`certbot.timer` 自动续期。80 端口另有 `fph-80.conf`
-> 只做 `301 → https` 并承载 ACME http-01 挑战（webroot `/var/www/html`）。
+> 有效期至 2027-03-16，`certbot.timer` 自动续期。nginx **直接引用 letsencrypt
+> live 路径**（不是拷贝到 `/etc/nginx/ssl/`，否则续期后 nginx 仍用旧文件）；
+> `/etc/letsencrypt/renewal-hooks/deploy/10-fph-nginx-reload.sh` 在续期成功后
+> `nginx -t && systemctl reload nginx`。`certbot renew --dry-run
+> --cert-name fph.zhaixingren.cn --no-random-sleep-on-renew` 已验证通过。
+> 80 端口另有 `fph-80.conf` 只做 `301 → https` 并承载 ACME http-01 挑战
+> （webroot `/var/www/html`，实测外部可取到挑战文件）。
+>
+> **证书不是从任何别的机器拷来的**：aigchub-001 的 `acme.sh` 与
+> `/etc/letsencrypt/live/` 里都**没有** fph 证书；洛杉矶的证书由本机 certbot 于
+> 2026-12-16 16:24:24/16:24:54 现场签发（archive 里 `cert1/cert2` 两版即
+> staging 试签 + 正式签），公钥指纹 `b023bdb3…` 与 aigchub 任何证书都不同。
 >
 > **它与 18080 的关系**：同一个 nginx、同一个 `/opt/fph/web`、同一个 api-server，
 > 443 是**新增**的 TLS 入口，18080 原样保留（兼容旧链接）。
