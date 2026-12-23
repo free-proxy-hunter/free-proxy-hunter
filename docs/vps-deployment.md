@@ -21,6 +21,25 @@
 | 控制台（前端，兼容入口） | `http://192.238.245.22:18080/` |
 | API（经 nginx 反代） | `https://fph.zhaixingren.cn/api/...` 或 `http://192.238.245.22:18080/api/...` |
 | 健康检查 | `https://fph.zhaixingren.cn/health` |
+| **动态隧道网关（HTTP 代理）** | `http://<APIKEY>:<条件串>@192.238.245.22:53364` |
+
+> **动态隧道网关（2026-12-23 启用）**。每次请求从池里换一个上游，
+> 边转发边复探。用法：
+>
+> ```bash
+> # 不写条件时**固定代理优先**（库里若配了 fixed_proxies，会一直走它，
+> # 看起来就像"换 IP 没生效"）。要换 IP 必须带显式条件串：
+> curl -x 'http://fph-<KEY>:country=US@192.238.245.22:53364' http://ifconfig.me/ip
+> ```
+>
+> 安全形态（三层）：网关进程只监听 `127.0.0.1:53363`（`gateway.bind_addr`），
+> nginx `stream` 在 53364 做 TCP 透传（HTTP 代理协议用 http 模块反代会被改写
+> 请求行，必须 stream），鉴权由网关强制（API Key / IP 白名单，未命中回 407），
+> 每 key 并发上限 `gateway.concurrency`（超出回 429）。ufw 单独放行 53364。
+>
+> **HTTPS 目标注意**：部分免费上游会做 TLS 中间人（自签证书），
+> `curl -x ... https://...` 会报 `self-signed certificate in certificate chain`。
+> 这是**上游行为**，不是网关故障；HTTP 目标正常。
 
 > **域名入口（2026-12-17 新增）**：DNS `fph.zhaixingren.cn → 192.238.245.22`
 > （阿里云 alidns，A 记录 `2133233895578557440`），洛杉矶本机 nginx 在 **443**
