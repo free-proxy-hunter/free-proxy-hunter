@@ -76,7 +76,27 @@ CGO_ENABLED=0 go build -trimpath -o free-proxy-scanner ./cmd/scanner
 api-server 监听 `0.0.0.0:53361`；远程节点要能 reach 到它，推荐经 WireGuard
 回连 `http://10.13.0.1:53361`（不把 API 暴露到公网）。
 
-### 4.2 分发到远程节点
+### 4.1.5 一键接入（推荐，免 scp / 免登录目标机的账号上下文）
+
+控制台「扫描器管理」页点「一键接入节点」→ 选角色（发现型/任务型/混合型）与
+分片 → 生成一条命令，把它**粘贴到任意一台专用扫描机**上执行：
+
+```bash
+curl -fsSL "https://<api-server>/api/v1/scanner/install.sh?token=<一次性令牌>&role=discovery&shard=0/3" | bash
+```
+
+它做四件事：按 `uname` 选平台下载二进制（`GET /api/v1/scanner/bin/<os>/<arch>/free-proxy-scanner`）、
+写最小配置（`$HOME/.fph-scanner/config.yaml`）、用一次性令牌完成首次注册、前台启动。
+节点自动归属于生成命令的控制台账号。
+
+- 一次性令牌 30 分钟有效、**注册即作废**；已用令牌只在同一 `scanner_id` 的重复注册
+  时回发原有长期 token（重启自愈），换节点一律 401。
+- 长期 token 落到目标机的 `~/.free-proxy-hunter/config.yml`，之后重启不再需要接入命令。
+- 二进制由 `scripts/publish-scanner.sh` 发布到 `server.bin_dir`（4 个平台静态编译）。
+- 外网接入必须在 `configs/config.yaml` 设 `server.public_url`（否则命令里是内网 Host）。
+- 脚本开头自检 `/etc/fph-prod-host` / `FPH_PROD_HOST`，命中即拒绝启动（红线在 §4 顶部）。
+
+### 4.2 分发到远程节点（手工 / 批量更新）
 
 ```bash
 # 推荐：一条命令完成 构建 → scp → rename → 重启远端单元

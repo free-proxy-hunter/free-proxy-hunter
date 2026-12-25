@@ -347,6 +347,7 @@ usage() {
     echo "  build:web     仅构建前端"
     echo "  build:scanner 仅构建扫描器（供部署到远程节点）"
     echo "  deploy:scanner 构建并分发扫描器到远程节点，重启远端单元"
+    echo "  publish:scanner 交叉编译并发布二进制到 api-server 下载目录（一键接入用）"
     echo "  start         启动所有服务（api-server / 前端；扫描节点在远程）"
     echo "  stop          停止所有服务"
     echo "  restart       重启所有服务"
@@ -381,6 +382,10 @@ case "${1:-}" in
     deploy:scanner)
         shift
         deploy_scanner "$@"
+        ;;
+    publish:scanner)
+        shift
+        "$PROJECT_ROOT/scripts/publish-scanner.sh" "$@"
         ;;
     start)
         start
