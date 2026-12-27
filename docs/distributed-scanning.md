@@ -81,6 +81,24 @@ node2: scan --cidr-tasks=false --shard 2/3
 > 以 `FPH_SCANNER_NODES` 显式声明后才启用——默认没有任何节点。
 > 下面是「本地构建、远程部署」的流程；`./manage.sh deploy:scanner` 是它的封装。
 
+### 4.0.1 唯一的生产主机豁免（vps-lax，2026-12-28）
+
+有一条**凭显式开关**的例外：vps-lax（洛杉矶 VPS，只跑本项目 api-server + 前端，
+不承载任何第三方业务）可以承载扫描节点。它不是「从黑名单里删掉」——vps-lax 及其
+公网 IP 仍在 `PROD_HOSTS_RE` 里、`arch-check §14d` 会核对这一点；放行靠独立开关：
+
+```bash
+# 默认关闭。不设这个变量时，supervisor 对所有生产主机（含 vps-lax）一律 REFUSED。
+export FPH_SCANNER_PROD_EXEMPT=vps-lax   # 唯一允许值
+scripts/scanner-supervisor.sh status     # vps-lax 会显示为「OK（…，已豁免生产主机）」
+```
+
+- 豁免白名单硬编码（`EXEMPT_TARGETS="vps-lax 192.238.245.22"`）；写 `aigchub-001` 之类其它生产机**不会**被放行，`arch-check §14d` 也会对此报错。
+- 若接口 `configs/config.yaml` 里放了 `/etc/fph-prod-host` 标记，图 4.1.5 的一键
+  接入脚本会拒绝执行——需 `export FPH_ALLOW_SCAN_ON_PROD=1` 才能装（脚本自身也认
+  受同一套「只有 vps-lax 例外」的语义）。
+- 这台机器 1 vCPU / 2GB，同时跑 api-server，发现型并发必须从默认 40 下调。
+
 ### 4.1 编译（本机）与服务端起点
 
 ```bash

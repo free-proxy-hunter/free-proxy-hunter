@@ -59,9 +59,51 @@ nodes() {
 # 生产服务器黑名单：即便被显式写进 FPH_SCANNER_NODES，也不是「任意主机都能当
 # 扫描节点」。这里列出的是承载对外业务、扫描会带来封禁风险的主机；巡检/部署
 # 遇到它们直接拒绝并报错。
-PROD_HOSTS_RE='^(aigchub-001|aigchub-wg|landui-001|leetcode-001|vps-lax|local-server-00[12])$'
+#
+# 2026-12-28 补：黑名单里补上 vps-lax 的公网 IP。节点清单第 2 列是 SSH 主机，
+# 用 IP 与用别名指向同一台机；只按主机名匹配的话，换个写法就绕过了黑名单。
+PROD_HOSTS_RE='^(aigchub-001|aigchub-wg|landui-001|leetcode-001|vps-lax|192\.238\.245\.22|local-server-00[12])$'
 
-is_prod_host() { printf '%s' "$1" | grep -qE "$PROD_HOSTS_RE"; }
+# ## 生产主机豁免（默认关闭）
+#
+# 2026-12-28 起允许**唯一一台**生产主机承载扫描节点（这是显式放行，不是删黑名单：
+# 该主机仍留在下面的黑名单里，靠独立开关放行）。放行对象是洛杉矶 VPS（只跑本项目
+# api-server + 前端，不承载任何第三方业务）。它与 2026-12-08 事故里的「共享对外
+# 业务机」性质不同——扫描流量只影响它自己，且它的出口 IP 是 eth0 直连公网（非 NAT），
+# 出口比对有效。
+#
+# 豁免必须**显式**打开：FPH_SCANNER_PROD_EXEMPT 默认空，此时行为与旧版逐字节
+# 一致（所有生产主机一律 REFUSED）。允许值**硬编码**只有 vps-lax——其余生产
+# 主机即便写进这里也仍被拒绝，避免这个开关退化成「任意生产机可跑扫描」。
+FPH_SCANNER_PROD_EXEMPT="${FPH_SCANNER_PROD_EXEMPT:-}"
+
+# is_exempt_host 只认 exact 的放行目标：逐字全等、按空格切词比对，不做前缀/正则
+# 匹配。放行目标的「主机名」与「公网 IP」两种写法都认（节点清单可能写别名，也可能
+# 写 IP），但只限下面这一组字面值——名称相似的主机照旧被拒绝。
+EXEMPT_TARGETS="vps-lax 192.238.245.22"  # 豁免白名单：黑名单仍覆盖它们，仅此处允许显式放行
+
+is_exempt_host() {
+  local host="$1" allowed
+  [ -n "$FPH_SCANNER_PROD_EXEMPT" ] || return 1
+  case " $EXEMPT_TARGETS " in
+    *" $host "*) ;;
+    *) return 1 ;;
+  esac
+  local IFS=','
+  for allowed in $FPH_SCANNER_PROD_EXEMPT; do
+    case " $EXEMPT_TARGETS " in
+      *" $allowed "*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# is_prod_host：命中黑名单**且未被显式豁免**才算生产主机。
+is_prod_host() {
+  printf '%s' "$1" | grep -qE "$PROD_HOSTS_RE" || return 1
+  is_exempt_host "$1" && return 1
+  return 0
+}
 
 # ssh_ctl 复用一条 SSH 控制连接：巡检每轮都要连，裸连会在 8s 连接超时上
 # 反复付代价，也会在 sshd 上堆出大量会话。
@@ -180,6 +222,14 @@ case "$cmd" in
       n=$((n+1))
       if is_prod_host "$host"; then
         echo "  $name  REFUSED（$host 在扫描黑名单里，生产服务器不得跑 scanner）"; bad=$((bad+1))
+      elif printf '%s' "$host" | grep -qE "$PROD_HOSTS_RE"; then
+        # 走到这里说明该主机在黑名单内、但被 FPH_SCANNER_PROD_EXEMPT 显式豁免。
+        # 明确标出来，别让「已经放行」这件事静默发生。
+        if node_health "$host" "$unit" "$url"; then
+          echo "  $name  OK（$host:$unit，已豁免生产主机）"; ok=$((ok+1))
+        else
+          echo "  $name  DOWN（$host:$unit，已豁免生产主机）"; bad=$((bad+1))
+        fi
       elif node_health "$host" "$unit" "$url"; then
         echo "  $name  OK（$host:$unit）"; ok=$((ok+1))
       else
@@ -196,6 +246,9 @@ case "$cmd" in
       [ -n "$name" ] || continue
       n=$((n+1))
       if is_prod_host "$host"; then echo "$name REFUSED"; fail=1
+      elif printf '%s' "$host" | grep -qE "$PROD_HOSTS_RE"; then
+        # 黑名单内但已豁免：结果照实报，不因「已放行」就谎报 OK。
+        if node_health "$host" "$unit" "$url"; then echo "$name OK (exempt)"; else echo "$name FAIL (exempt)"; fail=1; fi
       elif node_health "$host" "$unit" "$url"; then echo "$name OK"
       else echo "$name FAIL"; fail=1; fi
     done < <(nodes)

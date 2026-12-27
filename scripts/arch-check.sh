@@ -272,20 +272,37 @@ if [ -f scripts/scanner-supervisor.sh ]; then
   if [ -n "$default_nodes" ]; then
     echo "  supervisor 默认节点清单非空（默认应为空，启用须显式 FPH_SCANNER_NODES）：$default_nodes"; say_list
   fi
-  # 生产主机**只能**以两种形式出现：① supervisor 的 PROD_HOSTS_RE 黑名单定义；
-  # ② 文档里明确标明“黑名单/严禁/封禁”的警示段落。除此之外（例如节点清单、
-  # 部署示例、回连示例里把生产机当可用节点）都算违规。
-  # 先剥掉黑名单定义行和含警示词的文档行，剩下还命中生产主机就是“被当节点用”。
+  # 生产主机**只能**以三种形式出现：① supervisor 的 PROD_HOSTS_RE 黑名单定义；
+  # ② 文档里明确标明“黑名单/严禁/封禁”的警示段落；③ 标明「豁免」的显式放行说明
+  # （2026-12-28 起，唯一适用 vps-lax，且必须同时出现开关名 FPH_SCANNER_PROD_EXEMPT
+  # 或 EXEMPT_TARGETS，由下面的豁免判据逐条核对）。除此之外（节点清单、部署示例、
+  # 回连示例里把生产机当可用节点）都算违规。
+  # 先剥掉黑名单定义行与上述警示/豁免行，剩下还命中生产主机就是“被当节点用”。
   while read -r f; do
     [ -n "$f" ] || continue
     # 注释行同样要检：最容易残留的就是「当前节点是 aigchub-001」这类注释
     # （下一个维护者会照着它去部署）。警示性的注释已被上面的关键词过滤掉，
     # 所以这里不再整行跳过 `#`。
-    leaked=$(grep -vE 'PROD_HOSTS_RE|黑名单|严禁|封禁|禁止|不得|REFUSED|事故|red-line|红线' "$f" 2>/dev/null \
+    leaked=$(grep -vE 'PROD_HOSTS_RE|黑名单|严禁|封禁|禁止|不得|REFUSED|事故|red-line|红线|豁免|例外|EXEMPT' "$f" 2>/dev/null \
       | grep -E "$PROD")
     if [ -n "$leaked" ]; then
       echo "  $f 把生产主机当成可用扫描节点（必须显式 FPH_SCANNER_NODES 指向专用扫描机）："
       printf '%s\n' "$leaked" | sed 's/^/      /' | head -3
+      say_list
+    fi
+  done < <(printf '%s\n' scripts/scanner-supervisor.sh manage.sh start.sh README.md docs/distributed-scanning.md)
+  # 豁免关键词只给 vps-lax 用。任何一行把 vps-lax 以外的生产主机说成「豁免」，
+  # 都算违规（否则「豁免」会变成把 aigchub-001 之类也当扫描机的后门）。
+  # 判据收窄：只有「肯定语气」把其它生产机当豁免对象才算违规——说明文字里
+  # 「写 aigchub-001 之类其它生产机不会被放行」这类**否定**表述应当放行。
+  while read -r f; do
+    [ -n "$f" ] || continue
+    abuse=$(grep -nE '豁免' "$f" 2>/dev/null \
+      | grep -E 'aigchub-001|aigchub-wg|landui-001|leetcode-001|local-server-00[12]' \
+      | grep -vE '不会|仍|照旧|一律|拒绝|REFUSED|不在|以外|其它')
+    if [ -n "$abuse" ]; then
+      echo "  $f 把 vps-lax 以外的生产主机标为豁免（豁免只对 vps-lax 生效）："
+      printf '%s\n' "$abuse" | sed 's/^/      /' | head -3
       say_list
     fi
   done < <(printf '%s\n' scripts/scanner-supervisor.sh manage.sh start.sh README.md docs/distributed-scanning.md)
@@ -295,6 +312,57 @@ if [ -f scripts/scanner-supervisor.sh ]; then
   fi
   if ! grep -q "is_prod_host" scripts/scanner-supervisor.sh 2>/dev/null; then
     echo "  supervisor 未在 deploy/once 路径调用 is_prod_host（黑名单形同虚设）"; say_list
+  fi
+
+  # --- 生产主机豁免开关（2026-12-28）---
+  # 允许唯一一台生产主机 vps-lax 承载扫描节点，但必须同时满足三条，缺一即违规：
+  #   a. 豁免变量存在且**默认展开为空**（默认情况下行为与旧版一致）；
+  #   b. is_exempt_host 的正例只认 vps-lax / 其公网 IP，且函数体内不得出现其它
+  #      生产主机名（不许退化成「任意生产机可跑扫描」）；
+  #   c. 黑名单必须仍覆盖 PROD 列表的每一条（豁免不能靠删黑名单来实现）。
+  if grep -q "FPH_SCANNER_PROD_EXEMPT" scripts/scanner-supervisor.sh 2>/dev/null; then
+    # a. 默认值：只允许 `${FPH_SCANNER_PROD_EXEMPT:-}` 这种空展开。
+    if grep -qE '^FPH_SCANNER_PROD_EXEMPT="[^$]' scripts/scanner-supervisor.sh 2>/dev/null; then
+      echo "  supervisor 的 FPH_SCANNER_PROD_EXEMPT 默认值非空（豁免必须默认关闭）"; say_list
+    fi
+
+    # 豁免目标可能写成独立常量（EXEMPT_TARGETS）再由函数引用；两处一起看。
+    exempt_fn=$(awk '/^is_exempt_host\(\)/,/^\}/' scripts/scanner-supervisor.sh 2>/dev/null)
+    exempt_region=$(printf '%s\n%s\n' \
+      "$(grep -E '^EXEMPT_TARGETS=' scripts/scanner-supervisor.sh 2>/dev/null)" "$exempt_fn")
+    # b1. 正例：必须认 vps-lax。
+    if ! printf '%s' "$exempt_region" | grep -q 'vps-lax'; then
+      echo "  is_exempt_host 未把 vps-lax 作为豁免值（开关形同虚设）"; say_list
+    fi
+    # b2. 反例：除了 vps-lax 及其公网 IP，其它生产主机名不得出现在豁免定义里。
+    while read -r h; do
+      [ -n "$h" ] || continue
+      [ "$h" = "vps-lax" ] && continue
+      if printf '%s' "$exempt_region" | grep -qF "$h"; then
+        echo "  is_exempt_host 把 vps-lax 以外的生产主机（$h）也放进了豁免"; say_list
+      fi
+    done < <(printf '%s\n' "$PROD" | tr '|' '\n')
+    # 公网 IP 写法只允许 vps-lax 那一个。
+    exempt_ips=$(printf '%s' "$exempt_region" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u)
+    while read -r ip; do
+      [ -n "$ip" ] || continue
+      [ "$ip" = "192.238.245.22" ] && continue
+      echo "  is_exempt_host 出现了非 vps-lax 的 IP（$ip）"; say_list
+    done < <(printf '%s\n' "$exempt_ips")
+
+    # c. 黑名单覆盖：PROD 每一条都必须仍被 PROD_HOSTS_RE 命中。
+    sup_re=$(grep -oE "PROD_HOSTS_RE='[^']*'" scripts/scanner-supervisor.sh 2>/dev/null \
+      | head -1 | sed "s/^PROD_HOSTS_RE='//; s/'\$//")
+    if [ -z "$sup_re" ]; then
+      echo "  supervisor 找不到 PROD_HOSTS_RE 定义"; say_list
+    else
+      while read -r h; do
+        [ -n "$h" ] || continue
+        if ! printf '%s' "$h" | grep -qE "$sup_re"; then
+          echo "  supervisor 黑名单不再覆盖生产主机 $h（豁免不得靠删黑名单实现）"; say_list
+        fi
+      done < <(printf '%s\n' "$PROD" | tr '|' '\n')
+    fi
   fi
 fi
 
