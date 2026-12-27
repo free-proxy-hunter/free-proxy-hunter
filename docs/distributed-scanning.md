@@ -19,21 +19,38 @@ scanner A      scanner B      scanner C     free-proxy-web
    └── 各自直连公网，验证公开列表 / CIDR 候选 ──┘
 ```
 
+> 上图里 scanner 的角色是**供给侧**（找新代理）；对已入库代理的周期复验由
+> api-server 内置 prober 完成，不需要额外节点。两者的数据对照见
+> `docs/proxy-pool-supply-vs-verification.md`。
+
 - **api-server**：唯一的状态中心。扫描节点首次启动自动注册，服务端下发 token；
   之后节点每 30s 心跳上报 metrics，按需领取任务、上报验证通过的代理。
 - **free-proxy-web**：控制台。`/api/v1/scanners`、`/api/v1/scan-tasks`、
   `/api/v1/proxies`、`/api/v1/dashboard/*` 提供集群与代理池视图。
 - **scanner 节点**：无共享状态，可水平扩展。节点之间不通信，只与 api-server 通信。
 
-## 2. 节点角色
+## 2. 节点角色与「验证端」是谁
 
-一个 scanner 进程可以承担两种工作，用 flag 明确分工，避免所有节点做同一件事：
+先分清两件事——这是最常见的误解来源：
+
+- **供给端（scanner `scan`）**：去公网找**新**代理，验证后上报入库。这是唯一能把
+  池子里的候选从「变死」拉回来的环节。
+- **验证端（api-server 内置 prober）**：对**已入库**代理周期性复验、判死/复活。
+  它一直随 api-server 跑，不需要额外部署；`proxy_checks` 的判定来源就是它
+  （`source=api-prober`）。数据见 `docs/proxy-pool-supply-vs-verification.md`。
+
+scanner 的 `keepalive` 子命令**不是独立的验证端**：它从同一条保活队列领取、逐条
+RPC 给 api-server 判定，与内置 prober 同机部署时收益为零（判据只有一份，§10 锁死）。
+把扫描器部署到与 api-server 同机的 VPS 上时，要的是 `scan` 的发现型产出，不是 keepalive。
+
+一个 scanner 进程可以承担两种供给工作，用 flag 明确分工，避免所有节点做同一件事：
 
 | 角色 | 启动参数 | 工作内容 |
 |---|---|---|
-| 发现型（默认推荐） | `scan --cidr-tasks=false` | 只拉 40 个公开列表源、验证候选。公开列表真实可用率约 3-6%，是当前唯一稳定产出的路径。 |
+| 发现型（默认推荐） | `scan --cidr-tasks=false` | 只拉 40 个公开列表源、验证候选。公开列表真实可用率约 3-6%，是当前唯一稳定产出的路径（**供给端**）。 |
 | 任务型 | `scan --published-lists=false` | 只消费服务端下发的 CIDR 任务。适合出口 IP 多、带宽独立、愿意承担盲扫成本的节点。 |
 | 混合型 | `scan` | 两者都做。任务队列长期非空时公开列表会被挤到任务间隙，不推荐。 |
+| 保活型（可选，非必须） | `keepalive` | 领已入库代理的复验队列，判据仍走 api-server。**与 api-server 同机时不要部署**——内置 prober 已覆盖。 |
 
 ## 3. 分片（多发现节点必配）
 
