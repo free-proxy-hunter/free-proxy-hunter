@@ -103,6 +103,12 @@
   `/opt/fph/api-server/configs/config.yaml`（含独立随机 `jwt_secret`）。
   systemd 单元 `fph-api`，`Restart=always`、`MemoryMax=700M`，开机自启。
 - **前端**：`/opt/fph/web`，nginx 直接托管；SPA 路由回退到 `index.html`。
+- **扫描节点**（2026-12-28 起）：`/opt/fph/scanner/`，systemd 单元 `fph-scanner`
+  （`Restart=always`、`MemoryMax=800M`、`CPUWeight=20`），`ExecStart`
+  `scan -c config.yaml --api-server http://127.0.0.1:53361 --cidr-tasks=false`。
+  健康端点 `127.0.0.1:2112/healthz`（只监听回环）；日志
+  `/opt/fph/logs/scanner.log` + journald。发现型专跑公开列表，为池子恢复供给；
+  撤销 = `systemctl disable --now fph-scanner`（不影响 api-server）。
 
 ### 隧道网关默认关闭
 
@@ -169,9 +175,16 @@ scripts/deploy-vps.sh --dump-db    # 额外用本机 MySQL 覆盖远端库（谨
 ## 6. 红线（继承 scanner 的约束）
 
 vps-lax 在 `scripts/scanner-supervisor.sh` 的 `PROD_HOSTS_RE`、
-`scripts/arch-check.sh` 的 `PROD` 黑名单里——**它不能跑 scanner**（对公网
-4.4 万候选并发拨号会伤及该机公网声誉/备案）。本文部署的应用本体不受此限，
-但**不要把 scanner 进程搬上这台机**。
+`scripts/arch-check.sh` 的 `PROD` 黑名单里——**默认不能跑 scanner**（对公网
+4.4 万候选并发拨号会伤及该机公网声誉/备案）。
+
+**唯一例外（2026-12-28，用户授权）**：vps-lax 是只跑本项目 api-server + 前端的
+独立 VPS，不是承载第三方业务的共享机，故允许在其上跑**发现型**扫描节点，靠显式
+开关放行（`FPH_SCANNER_PROD_EXEMPT=vps-lax`，白名单硬编码，其它生产主机不可豁免）。
+落地形态：`systemd fph-scanner`，`/opt/fph/scanner/`，`--cidr-tasks=false`，
+并发压到 12（1 vCPU / 2GB 与 api-server 同机），`MemoryMax=800M`、`CPUWeight=20`。
+机制见 `docs/distributed-scanning.md` §4.0.1；撤销方式 = `systemctl disable --now fph-scanner`。
+其它任何主机仍适用原红线。
 
 ## 7. 生产环境唯一性（2026-12-16 事故纪）
 
