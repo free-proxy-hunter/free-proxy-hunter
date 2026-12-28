@@ -266,6 +266,36 @@ Rust 化 scanner 后要满足这些，只有两条路，各有明确代价：
 - **回滚**：保留原 `crypto/tls` 路径作为 build tag 开关，`-tags notlsfp` 直接回 Go。
 - **工作量**：3~6 人天（Rust 指纹库 + cgo 桥 + 靶场对照组）。
 
+#### 2026-12-28 落实状态（与上面原方案有出入，以下为准）
+
+- **已完成**：RCI 库选型与可用性验证 → [scanner-rci-verification.md](scanner-rci-verification.md)
+  （Go 绑定可构建、JA3 实测从 Go 的 243 字节换成 Chrome 150 的 1701 字节、
+  `insecure`/`socks5`/`http proxy`/`timeout` 全部可用）。
+- **已完成**：可切换请求层落地 → [scanner-rci-request-layer.md](scanner-rci-request-layer.md)
+  （`scan.download_backend` 配置项；`-tags rci` 与默认构建互斥；默认
+  `CGO_ENABLED=0` 依赖图实测零 cgo）。
+- **改动范围比原方案小**：原方案打算替换 `service_probes.go` 的 TLS 探测；盘查
+  （[scanner-request-layer-inventory.md](scanner-request-layer-inventory.md)）证明
+  **判定链目标全是 `http://`，TLS 指纹没有作用对象**，所以实际只接通了「下载类」
+  请求这一个安全的边角，判定路径零改动。
+- **原方案的两个盲点被实测推翻**：① `service_probes.go:120` 的 `tls.Client` 只用于
+  端口识别（服务端不看 ClientHello），换它无收益；② RCI 的 Client **请求进行中
+  Close 会让进程 SIGABRT**，且代理拨号无法注入 `netdirect` 绕 TUN——这两条使 RCI
+  在扫描判定场景里不可用，只能限制在下载路径的单例、不 Close 模式。
+- **仍待验证**：
+  1. **真机上「下载后端换 rci 后的产出差异」**——当前证据只到「指纹确实换了」，
+     没有任何判定结果改善的实测数据，因为这个场景本身不存在。
+  2. **没有接进 api-server 的二进制分发链**。后者只认 `server.bin_dir`
+     （默认 `data/scanner-bin/`，见 `free-proxy-hunter-api-server/internal/config/config.go:245`
+     与 `internal/handler/scannermanage/bindownload.go:13`），是**单文件**下载；
+     rci 产物是「二进制 + `lib/`」两件，而且只出 linux/amd64。rci 发布脚本
+     （`scripts/publish-scanner-rci.sh`）刻意把产物写到 `data/scanner-bin-rci/`
+     而不是 `scanner-bin/`，就是为了**不污染自助下载链**。真要走 api-server
+     下发，需要给 `bindownload` 增加「目录打包」能力，目前没有做。
+  3. **没有在生产节点上跑过**。靶场回归只回答「判据不回归」，回答不了「rci
+     下载后端在 2GB/1vCPU 节点上的内存与 fd 表现」——tokio 单线程 runtime 与
+     16MB 共享库的实际占用尚未测量。
+
 ### 方案 C：全量重写 scanner 为 Rust
 
 - **改动范围**：第 2.1~2.3 节全部——3.3 万行生产 + 2.5 万行测试、92 个文件、
