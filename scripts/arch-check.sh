@@ -142,9 +142,46 @@ done
 echo "== 10. 保活消费者必须走统一队列与判据（禁止本地重新实现判活）=="
 # 外部 keepalive 只能「领队列 + 上报」，不得在 scanner 里用 Validator/
 # PostValidator 另起一套保活判据（历史上那样做导致「这边说活、网关超时」）。
-KA=free-proxy-scanner/cmd/scanner/cmd/keepalive.go
-if [ -f "$KA" ] && grep -q 'validator\.NewValidator\|validator\.NewPostValidator' "$KA" 2>/dev/null; then
-  echo "  $KA 用 scanner Validator 做保活判据（应改走 api-server 统一判据）"; say_list
+#
+# 2026-12-28 起判据下沉 shared/liveness，执行位置可以是 api-server（rpc）
+# 也可以是扫描节点（local）。所以判据来源的判据也随之收紧：
+#   10a 保活相关文件（keepalive*.go）不得出现 scanner 的 Validator；
+#   10b 任一仓库不得出现第二套三步走判据（nonce 回显 + 通用目标可达）——
+#       判据的唯一实现是 shared/liveness/test.go；
+#   10c scanner 的 local 执行路径必须 import shared/liveness（不能自写判据）。
+KA_DIR=free-proxy-scanner/cmd/scanner/cmd
+for f in $KA_DIR/keepalive*.go; do
+  [ -f "$f" ] || continue
+  case "$f" in *_test.go) continue ;; esac
+  if grep -q 'validator\.NewValidator\|validator\.NewPostValidator' "$f" 2>/dev/null; then
+    echo "  $f 用 scanner Validator 做保活判据（应改走 shared/liveness）"; say_list
+  fi
+done
+
+# 10b：三步走判据的指纹函数只允许出现在 shared/liveness。
+# 指纹取 generalTargetIP / verifyGeneralTarget / randomNonce 三个内部符号，
+# 它们同时出现才算「又写了一套判据」。
+for repo in $REPOS; do
+  [ -d "$repo" ] || continue
+  while read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in *shared/liveness/*) continue ;; esac
+    [ "$f" = "shared/liveness/test.go" ] && continue
+    if grep -qE 'verifyGeneralTarget' "$f" 2>/dev/null && grep -qE 'generalTargetIP|randomNonce' "$f" 2>/dev/null; then
+      echo "  $f 自实现三步走保活判据（应调用 shared/liveness.Test）"; say_list
+    fi
+  done < <(find "$repo" -name '*.go' ! -name '*_test.go' 2>/dev/null)
+done
+
+# 10c：local 执行路径的存在方式——有 --mode=local 就必须真的调 shared/liveness。
+KL=free-proxy-scanner/cmd/scanner/cmd/keepalive_local.go
+if [ -f "$KL" ]; then
+  if ! grep -q 'free-proxy-shared/liveness' "$KL" 2>/dev/null; then
+    echo "  $KL 声明了本地执行路径却没有 import shared/liveness"; say_list
+  fi
+  if grep -q 'client\.ProbeProxy' "$KL" 2>/dev/null; then
+    echo "  $KL 本地执行路径又走 RPC（应直接调用 shared/liveness.Test）"; say_list
+  fi
 fi
 
 echo "== 11. 回显站清单只能有一份（shared/ipcheck，禁止各仓库自维护回显站列表）=="

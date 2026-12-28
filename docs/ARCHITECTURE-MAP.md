@@ -701,15 +701,15 @@ internal/probe/
 | 5 份手写 `sem+wg` 批量探测（上报复验 50、导入 200、池体检 12、调度 8+重试、网关补货 4），重试策略只在其中一份生效 | `probe/batch`；调用方统一 `probe.RunBatch` / `probe.BatchTest`（arch-check §8 锁住） |
 | 写回内联判死/复活 SQL，`availability.OnProbe*` 成了死代码 | `check.BatchReport` 改为翻译成 `availability.Snapshot` 再按 `Outcome` 写回 |
 | 出口 IP 解析三份（scanner validator、scanner enhanced、api-server verifier），且 api-server 那份没有劫持形态校验、不排除内网 IP | `shared/ipcheck`（arch-check §9 锁住） |
-| 外部 keepalive 自建队列（TTL + `StaleProxies`）与第三套判据（Validator + PostValidator，10s） | 与内置 prober 共用 `ClaimDueProxies` 队列；判据统一走 api-server `/api/v1/scanner/probe`（arch-check §10 锁住） |
+| 外部 keepalive 自建队列（TTL + `StaleProxies`）与第三套判据（Validator + PostValidator，10s） | 与内置 prober 共用 `ClaimDueProxies` 队列；判据统一到 `shared/liveness`（2026-12-28 前是 api-server 的 `/api/v1/scanner/probe` RPC，arch-check §10 锁住） |
 | `dead` 在实际调度中被当终态（查询只取 available，注释却说会兜底） | `dueScope`：显式排过期的 dead 会兜底探一次，复活靠连续通过 |
 
-### 两个保活消费者：一条队列，一套判据
+### 两个保活消费者：一条队列，一套判据，执行位置可不同
 
 ```
-        ┌─ scheduler（内置，本机出口，永远在）─┐
-队列 ───┤                                      ├─ check.BatchReport（唯一写回）
-        └─ scanner keepalive（外部，可选部署）──┘
+        ┌─ scheduler（内置，本机出口，永远在）────────┐
+队列 ───┤                                              ├─ check.BatchReport（唯一写回）
+        └─ scanner keepalive（外部；--mode=rpc|local）─┘
 ```
 
 - 队列 `next_probe_at` 由评分退避驱动（分越高探得越疏）；两个消费者都
@@ -717,9 +717,18 @@ internal/probe/
   （2026-12-08 复核修正：内置 `scheduler` 此前用的是**只读**的 `DueProxies`，
   与文档承诺不一致——同窗口内外部 keepalive 领走后它仍会把同一批再探一遍。
   已改为 `ClaimDueProxies` 并加回归测试 `TestRunOnceClaimsDueProxies`。）
-- 外部消费者不再本地判活，而是逐条调 `/api/v1/scanner/probe` 拿判定结论、
-  再 `/keepalive/report` 回报——判据、超时、判死/复活规则只有 api-server 一份；
+- **判据唯一**：三步走（egress 取回显 → nonce 回显 → 非 CDN 目标可达）
+  只有一份实现，2026-12-28 起在 `shared/liveness`；api-server 与 scanner
+  都依赖它，`internal/probe/verifier` 退化为薄委托。
+- **执行位置可按网络能力选**（2026-12-28 修正）：外部消费者不再只能
+  RPC 让 api-server 代跑。`--mode=rpc` 保持旧行为（逐条调
+  `/api/v1/scanner/probe`）；`--mode=local` 在扫描节点出口**本地拨号**
+  执行同一份 `shared/liveness.Test`，再把结论 `/keepalive/report` 回报。
+  选 local 的意义是把节点的网络位置（境外出口、干净拨号路径）用起来。
+- **写回只有一份**：`check.BatchReport` 仍在 api-server；Scanner 只探不写。
 - 内置 prober 的存在保证「扫描器停机不会让库存停止刷新」。
+
+背景与缺陷定性见 `docs/liveness-architecture.md`。
 
 ### 与 scanner 的 `validator` 的关系：同构不同目标，不合并
 
@@ -730,8 +739,11 @@ internal/probe/
 | 判据偏向 | 宽（尽量不漏报真代理） | 严（prober 8s 与网关 5s 同量级，避免「prober 说活、网关超时」） |
 
 两者**共用** `shared/netdirect`（绕 TUN 拨号）与 `shared/ipcheck`（出口 IP
-解析），判据层各自独立。但**保活不能再借用 validator**——外部 keepalive 曾
-用它，结果 10s 的宽判据与网关 5s 打架，真代理被长期占位（2026-11-29 实测）。
+解析）。保活判据层自 2026-12-28 起也收进 `shared/liveness`，两侧（api-server
+内置 prober、scanner `keepalive --mode=local`）执行的是同一份代码。
+**保活仍然不能用 validator**——外部 keepalive 曾用它，结果 10s 的宽判据与
+网关 5s 打架，真代理被长期占位（2026-11-29 实测）。validator 的定位不变：
+只服务「发现准入」，不服务「事后保活」。
 
 ### 跨仓库的组织形式：装配仓库 + git submodule + go.work（可选）
 
@@ -758,7 +770,10 @@ internal/probe/
 7. 出口 IP 解析只在 `shared/ipcheck`；scanner 与 api-server 都不得自建
    「JSON 字段 → IP」正则或公网判定（§9）。
 8. 外部 keepalive 不得用 scanner 的 Validator/PostValidator 判活，也不得
-   自建队列；只能 `ClaimDueProxies` + `/scanner/probe` + `/keepalive/report`（§10）。
+   自建队列；只能 `ClaimDueProxies` + 判活 + `/keepalive/report`（§10）。
+   判活来源（2026-12-28 起）：必须是 `shared/liveness`；执行位置可为 api-server
+   内置 prober（本机出口）或 scanner `--mode=local`（节点出口），但**不得**
+   在任一仓库再写第二套三步走判据（§10 升级后锁住）。
 
 ---
 

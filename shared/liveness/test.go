@@ -1,0 +1,355 @@
+package liveness
+
+// 判据主体：三步走（egress → nonce 回显 → 非 CDN 目标可达）。
+//
+// 判定原则与扫描器准入一致：连接成功不等于转发成功。本机出口存在透明代理
+// （clash TUN + sniffer，会按请求行里的目标自行代答），所以「拿到了响应」
+// 甚至「出口 IP 变了」都不足以证明候选在转发。
+// 唯一可靠的证据是「目标站回显了我们随机下发的 nonce」。
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/free-proxy-hunter/free-proxy-shared/ipcheck"
+	"github.com/free-proxy-hunter/free-proxy-shared/netdirect"
+)
+
+const (
+	echoURLsPerTest = ipcheck.DefaultEchoAttempts
+	egressCacheTTL  = 5 * time.Minute
+	// egressPhaseCap 是「取回显」这一步的预算上限。总预算 8s，必须给后面的
+	// verifyGeneralTarget（通用目标 nonce 回显）留足空间——那才是决定性证据。
+	// 取一半 4s：足够一支健康的代理取回显（实测 0.4-1.3s），又不至于让慢站
+	// 把预算吃光。
+	egressPhaseCap = 4 * time.Second
+)
+
+// Result 是一次在线测试的结果。Alive=false 时 Error 给出原因。
+type Result struct {
+	Alive        bool   `json:"alive"`
+	LatencyMS    int64  `json:"latency_ms"`
+	EgressIP     string `json:"egress_ip,omitempty"`
+	ServerEgress string `json:"server_egress_ip,omitempty"`
+	Target       string `json:"target,omitempty"`
+	Error        string `json:"error,omitempty"`
+	// Inconclusive 表示「本次没拿到可用结论」：链路或回显站本身不配合
+	// （回显站限流/拦截/无有效回显），既不能判活也不能判死。为 true 时
+	// 写回路径**不计入连续失败**，只排短复查——见 rawerrors.go 的背景。
+	//
+	// 零值（false）语义是「决定性失败」，这是刻意的：宁可按失败处理
+	// （15 分钟后就复查），也不要让一个没填字段的调用方静默放过真死的代理。
+	Inconclusive bool `json:"inconclusive,omitempty"`
+	// ErrorKind 是失败分类（connect / echo-reject / unspecified），供写回与
+	// 统计使用，不靠字符串匹配。
+	ErrorKind  ErrorKind `json:"-"`
+	ErrorKindS string    `json:"error_kind,omitempty"`
+	// Stage 是失败落在的步骤（egress=取回显失败，general=通用目标未回显）；
+	// EchoHost 是最后一次尝试的回显站主机。两者一起构成「判死证据」，
+	// 与 ErrorKind 一并写进复验历史（见 stage.go）。
+	Stage    Stage  `json:"-"`
+	StageS   string `json:"stage,omitempty"`
+	EchoHost string `json:"echo_host,omitempty"`
+	TestedAt string `json:"tested_at"`
+}
+
+// Test 经代理请求回显站，按应用层响应判定可用性。
+func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	res := Result{
+		ServerEgress: ServerEgressIP(ctx),
+		TestedAt:     time.Now().Format(time.RFC3339),
+	}
+
+	deadline := time.Now().Add(timeout)
+	lastErr := ""
+	// 本轮各失败分类的「最好情况」：只要任一尝试被回显站拒绝过就记它。
+	// 初始为未分类；每次失败用 combinedKind 合并。
+	worstKind := ErrKindUnspecified
+	worstStage := StageUnspecified
+	lastEchoHost := ""
+	attempts := 0
+	for i, raw := range ipcheck.EchoURLs {
+		if i >= echoURLsPerTest || time.Now().After(deadline) {
+			break
+		}
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			break
+		}
+
+		start := time.Now()
+		// 给取回显这一步设上限：不能把它交给全部剩余预算。否则一个慢回显站
+		// （经海外代理到国内站可达 4s）会把 8s 预算吃掉大半，紧接着的
+		// verifyGeneralTarget 只剩近乎 0 的时间，被误判「通用目标不可达」。
+		// 实测 2026-12-07：4 条真转发 socks5 全因此被判死（curl 经它们到
+		// ip-api 只用 0.7-1.3s）。
+		egressBudget := remain
+		if egressBudget > egressPhaseCap {
+			egressBudget = egressPhaseCap
+		}
+		attempts++
+		lastEchoHost = EchoHostOf(raw)
+		ip, err := fetchEgress(ctx, c, raw, egressBudget)
+		if err != nil {
+			lastErr = err.Error()
+			worstKind = combinedKind(worstKind, ErrorKindOf(err))
+			worstStage = StageEgress
+			continue
+		}
+		res.Target = raw
+		res.EgressIP = ip
+		res.LatencyMS = time.Since(start).Milliseconds()
+		// 「出口 IP ≠ 服务器 IP」**不能**作为转发证据，这里以前正是这么判的。
+		//
+		// 两个理由：
+		//  1. 本机网络里跑着 clash TUN，任何「经候选」的流量都会被接管，
+		//     出口必然变化——它证明的是「本机有透明代理」，不是「候选在转发」；
+		//  2. 部署在同一台机器/NAT 后面的真代理，出口本来就等于本机 IP，
+		//     用这条判据会把它们全判死（2026-11-25 实测：本机真转发代理
+		//     7890 被判不转发）。
+		//
+		// 决定性证据换成一个与出口无关的事实：候选能不能真的把请求送到
+		// 一个不挂 CDN 的通用目标。CDN 边缘伪代理、不转发的死代理都过不了
+		// （它们只会回固定错误页，连不到我们指定的目标）。
+		if gerr := verifyGeneralTarget(ctx, c, time.Until(deadline)); gerr != nil {
+			lastErr = fmt.Sprintf("出口 IP %s，但通用目标不可达: %v", ip, gerr)
+			// 通用目标不可达说明候选没有真的把请求送出去（TUN 代答在这里
+			// 不会帮它），是候选自己的失败。
+			worstKind = combinedKind(worstKind, ErrKindConnect)
+			worstStage = StageGeneral
+			continue
+		}
+		res.Alive = true
+		return res
+	}
+
+	if lastErr == "" {
+		lastErr = "所有回显站均不可达"
+		if attempts == 0 {
+			// 一个都没尝试（预算耗尽/全部被跳过）：既是不可达也谈不上证据。
+			worstKind = ErrKindUnspecified
+		}
+	}
+	res.Error = lastErr
+	res.ErrorKind = worstKind
+	res.ErrorKindS = worstKind.String()
+	res.Stage = worstStage
+	res.StageS = worstStage.String()
+	res.EchoHost = lastEchoHost
+	// 结论不可用：没有任何一次尝试走到「连接成功但被回显站拒绝」以外的证据。
+	// 回显站拒绝（限流/拦截/无有效回显）不构成判死证据。
+	res.Inconclusive = worstKind == ErrKindEchoReject
+	return res
+}
+
+// generalTarget 是非 Cloudflare 的通用目标，用来识别「只在回显站上碰巧
+// 可用」的伪代理；nonce 随路径下发，目标站必须把它回显回来才算数。
+//
+// 为什么必须用 nonce 而不是「能拿到一个 IP」：
+//   - 部署机器上跑着 clash TUN + sniffer，它会从请求行解析出目标并**替我们**
+//     转发。此时即便候选根本不是代理（甚至是不存在的 IP），也能拿到目标的
+//     真实响应。2026-11-25 实测：经不存在的 1.2.3.4:80 请求 ip-api 照样成功。
+//   - 「能拿到 IP」只是「有东西去访问了目标」，证明不了「候选转发了」。
+//     只有目标站回显了我们随机下发的串，才说明这条请求真的穿过了候选。
+//
+// ip-api 把非法 query 回在 "query" 字段里，正好可用于此。
+const (
+	generalTargetIP   = "208.95.112.1"
+	generalTargetHost = "ip-api.com"
+)
+
+func verifyGeneralTarget(ctx context.Context, c Candidate, timeout time.Duration) error {
+	if timeout <= 0 {
+		return fmt.Errorf("测试超时")
+	}
+	nonce, err := randomNonce()
+	if err != nil {
+		return fmt.Errorf("生成探测标记失败: %w", err)
+	}
+	rawURL := "http://" + net.JoinHostPort(generalTargetIP, "80") + "/json/" + nonce
+	// **必须按协议分派**：fetchBody 走的是「HTTP 正向代理」语义
+	// （绝对 URI 请求行发给候选）。socks4/5 上游不认这种请求行，
+	// 会直接 reset —— 2026-11-29 实测：所有 socks 代理由此被判死
+	// （「出口 IP 有了，但通用目标不可达: connection reset by peer」），
+	// 库存里 socks 系一条都复验不新鲜。
+	var body string
+	var ferr error
+	switch strings.ToLower(c.Protocol) {
+	case "http", "https", "http_proxy", "http-proxy":
+		body, ferr = fetchBody(ctx, c, rawURL, generalTargetHost, timeout)
+	default:
+		body, ferr = fetchBodyViaTunnel(ctx, c, rawURL, generalTargetHost, timeout)
+	}
+	if ferr != nil {
+		return ferr
+	}
+	if !strings.Contains(body, nonce) {
+		return fmt.Errorf("目标未回显下发标记（候选可能没有真的转发）")
+	}
+	return nil
+}
+
+// fetchBodyViaTunnel 对 socks 系候选：先经它建隧道到目标，再在隧道内发
+// 相对请求行（等价于直连目标）。这与 gateway 对 socks 上游的转发方式一致。
+func fetchBodyViaTunnel(ctx context.Context, c Candidate, rawURL, hostHeader string, timeout time.Duration) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("目标地址无效: %w", err)
+	}
+	conn, err := DialThroughProxy(ctx, c, HostPort(u), timeout)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return "", err
+	}
+	host := hostHeader
+	if host == "" {
+		host = u.Host
+	}
+	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: FreeProxyHunter/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+		u.RequestURI(), host)
+	if _, err := io.WriteString(conn, req); err != nil {
+		return "", fmt.Errorf("发送请求失败: %w", err)
+	}
+	br := bufio.NewReader(io.LimitReader(conn, maxBodyBytes))
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet, URL: u})
+	if err != nil {
+		return "", fmt.Errorf("读取响应失败: %w", err)
+	}
+	defer resp.Body.Close()
+	return readBodyText(resp)
+}
+
+// fetchBody 经候选取回目标响应正文（不解析 IP，供内容判据使用）。
+func fetchBody(ctx context.Context, c Candidate, rawURL, hostHeader string, timeout time.Duration) (string, error) {
+	proxyURL := &url.URL{Scheme: "http", Host: c.Addr()}
+	if c.RequireAuth {
+		proxyURL.User = url.UserPassword(c.AuthUsername, c.AuthPassword)
+	}
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return netdirect.DialContext(ctx, network, addr, timeout)
+		},
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: timeout}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	if hostHeader != "" {
+		req.Host = hostHeader
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	return readBodyText(resp)
+}
+
+// readBodyText 读取响应正文，不做 IP 解析。
+func readBodyText(resp *http.Response) (string, error) {
+	// 不看状态码：判据是「正文含 nonce」。ip-api 对非法 query 回 200 + status:"fail"，
+	// 偶发 429 也可能带目标真实响应，由调用方的 nonce 判断兜住。
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return "", fmt.Errorf("读取响应体失败: %w", err)
+	}
+	return string(b), nil
+}
+
+// randomNonce 生成一次探测用的随机标记。
+func randomNonce() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+var (
+	egressMu   sync.Mutex
+	egressIP   string
+	egressAt   time.Time
+	directHTTP = &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return netdirect.DialContext(ctx, network, addr, 3*time.Second)
+			},
+		},
+	}
+)
+
+// ServerEgressIP 返回服务器自身直连回显站时的公网 IP，带 5 分钟缓存。
+// 取不到时返回空串，调用方退化为「不比对出口」。
+//
+// 必须校验响应形态（ipcheck.LooksLikeIPEcho）：经透明代理时回显站可能被
+// 劫持成含公网 IP 的 HTML 错误页，不校验就会把这个 IP 当自身出口永久缓存。
+func ServerEgressIP(ctx context.Context) string {
+	egressMu.Lock()
+	defer egressMu.Unlock()
+
+	if egressIP != "" && time.Since(egressAt) < egressCacheTTL {
+		return egressIP
+	}
+	for i, raw := range ipcheck.EchoURLs {
+		if i >= echoURLsPerTest {
+			break
+		}
+		if ip := directEgress(ctx, raw); ip != "" {
+			egressIP, egressAt = ip, time.Now()
+			return ip
+		}
+	}
+	return ""
+}
+
+func directEgress(ctx context.Context, rawURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := directHTTP.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body := ipcheck.ReadBody(resp, maxBodyBytes)
+	ip := ipcheck.ParseIPFromResponse(body)
+	if ip == "" || !ipcheck.LooksLikeIPEcho(body, ip) {
+		return ""
+	}
+	return ip
+}
+
+// TestFn 返回当前生效的判据实现（测试可替换 TestHook）。
+//
+// **必须每次调用时读取 TestHook**，不能写成包级别名 `var x = Test`：
+// 那会在包初始化时复制函数值，测试替换 TestHook 后仍指向旧实现
+// （2026-11-29 实测：桩不生效，handler 用例全部变成网络依赖）。
+var TestHook = Test
+
+// TestFn 返回当前生效的判据实现。
+func TestFn(ctx context.Context, c Candidate, timeout time.Duration) Result {
+	return TestHook(ctx, c, timeout)
+}

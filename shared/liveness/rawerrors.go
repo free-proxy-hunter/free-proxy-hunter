@@ -1,0 +1,87 @@
+// 「这一轮到底是谁的错」的结构化判定（2026-12-26，2026-12-28 下沉 shared）。
+//
+// 背景：线上 24h 判死原因里持续出现「回显站返回 HTTP 403/429」与
+// 「正向失败: Get http://ident.me: context deadline exceeded」混在一起。
+// 前者是回显站按 IP 限流 / CDN 拦 UA（打的是回显站自己的脸），后者才可能是
+// 候选不转发。把它们一律算成失败，会让一批还在正常转发的代理因为「回显站
+// 今天不待见我们」连续失败 3 次被踢进死库存——而复活又要连续两次通过，
+// 这就是「池子只降不升」的一条暗流。
+//
+// 本文件只做**分类**，不碰网络；调用方（egress.go / test.go）负责在错误
+// 产生处用这些构造函数把语义带上，写回路径据此决定「算不算一次失败」。
+
+package liveness
+
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrorKind 是一类失败的性质。取值只回答「该怎么记这一次结果」。
+type ErrorKind int
+
+const (
+	// ErrKindUnspecified 未分类（历史错误、或调用方没给语义）。按连接类处理：
+	// 宁可多记一次失败（下次 15 分钟就会复查），也不要静默放过一个真死的代理。
+	ErrKindUnspecified ErrorKind = iota
+	// ErrKindConnect 连接/传输类：dial 失败、超时、EOF、reset、握手被拒。
+	// 这类失败确实说明「候选此刻没能把请求送出去」，计入连续失败。
+	ErrKindConnect
+	// ErrKindEchoReject 回显站类：拿到的是回显站自己的拒绝（403/429/5xx）
+	// 或 200 但正文里没有可解析的出口 IP。链路是通的，结论不可用——
+	// 不计入连续失败，按短间隔复查。
+	ErrKindEchoReject
+)
+
+func (k ErrorKind) String() string {
+	switch k {
+	case ErrKindConnect:
+		return "connect"
+	case ErrKindEchoReject:
+		return "echo-reject"
+	default:
+		return "unspecified"
+	}
+}
+
+// Error 是带分类的判定失败原因（实现 error 接口，可以直接当 error 用）。
+type Error struct {
+	Kind ErrorKind
+	Msg  string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+// connectErr 构造一条「连接/传输类」失败。
+func connectErr(format string, args ...interface{}) error {
+	return &Error{Kind: ErrKindConnect, Msg: fmt.Sprintf(format, args...)}
+}
+
+// echoRejectErr 构造一条「回显站拒绝/结论不可用」的失败。
+func echoRejectErr(format string, args ...interface{}) error {
+	return &Error{Kind: ErrKindEchoReject, Msg: fmt.Sprintf(format, args...)}
+}
+
+// combinedKind 合并同一代理「正向」与「隧道」两条路径的失败分类。
+//
+// 原则：**只要有一条路径走到了回显站并被它拒绝，本次结论就是不可用**——
+// 链路已通，只是回显站不待见我们（限流/拦截）。两条路径都停在连接阶段，
+// 才算候选自己的连接类失败。
+func combinedKind(a, b ErrorKind) ErrorKind {
+	if a == ErrKindEchoReject || b == ErrKindEchoReject {
+		return ErrKindEchoReject
+	}
+	if a == ErrKindConnect || b == ErrKindConnect {
+		return ErrKindConnect
+	}
+	return ErrKindUnspecified
+}
+
+// ErrorKindOf 读取一条错误的分类；没有携带分类的按未分类处理。
+func ErrorKindOf(err error) ErrorKind {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Kind
+	}
+	return ErrKindUnspecified
+}
