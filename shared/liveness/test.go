@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/free-proxy-hunter/free-proxy-shared/ipcheck"
@@ -41,7 +40,26 @@ const (
 	// 取一半 4s：足够一支健康的代理取回显（实测 0.4-1.3s），又不至于让慢站
 	// 把预算吃光。
 	egressPhaseCap = 4 * time.Second
+	// generalReserve 是「通用目标 nonce 回显」这一步的**保底**预算，egress
+	// 阶段不得借用它。总预算 8s：egress 上限 4s + general 保底 1s + 隧道上限
+	// 3s 恰好用完，但任何一步都不会把下一步饿死。
+	//
+	// 背景（2026-12-30 池审计）：442 条全量实测中，egress 用满 4s 时 general
+	// 只剩几百毫秒，出现大量 `stage=general` 的 dial timeout——其中 13/124
+	// 抽样其实可用（重测即通）。给 general 留 1s（实测 p95=1.43s，p50=0.66s）
+	// 能让绝大多数健康代理不被误判。
+	generalReserve = 1 * time.Second
 )
+
+// egressBudgetFor 返回 egress 阶段可用预算：在「给 general 留保底」之外，
+// 再受 egressPhaseCap 封顶。纯函数便于单测锁死语义。
+func egressBudgetFor(remain time.Duration) time.Duration {
+	b := remain - generalReserve
+	if b > egressPhaseCap {
+		b = egressPhaseCap
+	}
+	return b
+}
 
 // Result 是一次在线测试的结果。Alive=false 时 Error 给出原因。
 type Result struct {
@@ -116,9 +134,11 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 		// verifyGeneralTarget 只剩近乎 0 的时间，被误判「通用目标不可达」。
 		// 实测 2026-12-07：4 条真转发 socks5 全因此被判死（curl 经它们到
 		// ip-api 只用 0.7-1.3s）。
-		egressBudget := remain
-		if egressBudget > egressPhaseCap {
-			egressBudget = egressPhaseCap
+		// 2026-12-30 起再留出 generalReserve：egress 最多用 remain - generalReserve，
+		// 保证决定性证据那一步始终有 1s 可用。
+		egressBudget := egressBudgetFor(remain)
+		if egressBudget <= 0 {
+			break
 		}
 		attempts++
 		lastEchoHost = EchoHostOf(raw)
@@ -327,63 +347,6 @@ func randomNonce() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-var (
-	egressMu   sync.Mutex
-	egressIP   string
-	egressAt   time.Time
-	directHTTP = &http.Client{
-		Timeout: 3 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return netdirect.DialContext(ctx, network, addr, 3*time.Second)
-			},
-		},
-	}
-)
-
-// ServerEgressIP 返回服务器自身直连回显站时的公网 IP，带 5 分钟缓存。
-// 取不到时返回空串，调用方退化为「不比对出口」。
-//
-// 必须校验响应形态（ipcheck.LooksLikeIPEcho）：经透明代理时回显站可能被
-// 劫持成含公网 IP 的 HTML 错误页，不校验就会把这个 IP 当自身出口永久缓存。
-func ServerEgressIP(ctx context.Context) string {
-	egressMu.Lock()
-	defer egressMu.Unlock()
-
-	if egressIP != "" && time.Since(egressAt) < egressCacheTTL {
-		return egressIP
-	}
-	for i, raw := range ipcheck.EchoURLs {
-		if i >= echoURLsPerTest {
-			break
-		}
-		if ip := directEgress(ctx, raw); ip != "" {
-			egressIP, egressAt = ip, time.Now()
-			return ip
-		}
-	}
-	return ""
-}
-
-func directEgress(ctx context.Context, rawURL string) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return ""
-	}
-	resp, err := directHTTP.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	body := ipcheck.ReadBody(resp, maxBodyBytes)
-	ip := ipcheck.ParseIPFromResponse(body)
-	if ip == "" || !ipcheck.LooksLikeIPEcho(body, ip) {
-		return ""
-	}
-	return ip
 }
 
 // TestFn 返回当前生效的判据实现（测试可替换 TestHook）。

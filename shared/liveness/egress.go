@@ -36,11 +36,26 @@ const (
 func fetchEgress(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (string, error) {
 	switch strings.ToLower(c.Protocol) {
 	case "http", "https", "http_proxy", "http-proxy":
+		// 正向与隧道兜底**共享同一个 deadline**（调用方给 timeout 就是这一
+		// 次尝试的全部额度）。早期写成「正向 timeout + 隧道再 timeout」，
+		// 单次 egress 最坏 2×timeout，把判据总预算吃光：egress 用满后 general
+		// 一个毫秒都没有，健康代理被 stage=egress 或 general 的 timeout 误杀
+		// （2026-12-30 池审计：124 条抽样里 13 条可用被判死，6 条恰是此类）。
+		// 现在用 context deadline 约束整步：正向失败后，只有剩余时间够一次
+		// 短隧道尝试才继续，否则如实返回「额度用尽」而不是把总预算拖穿。
+		deadline := time.Now().Add(timeout)
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+
 		ip, ferr := fetchForward(ctx, c, rawURL, timeout)
 		if ferr == nil {
 			return ip, nil
 		}
-		ip, terr := fetchTunnel(ctx, c, rawURL, timeout)
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return "", ferr
+		}
+		ip, terr := fetchTunnel(ctx, c, rawURL, remain)
 		if terr == nil {
 			return ip, nil
 		}
