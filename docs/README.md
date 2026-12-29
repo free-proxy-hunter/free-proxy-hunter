@@ -33,6 +33,10 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [scanner-rci-verification.md](scanner-rci-verification.md) — RCI Go 绑定的本机验证报告。
 - [scanner-refactor-plan.md](scanner-refactor-plan.md) — 代码治理重构计划（进行中的长期项）。
 
+## ops（按日期的实测与巡检记录）
+
+- [ops/2026-12-29-funnel-24h.md](ops/2026-12-29-funnel-24h.md) — 漏斗 24 小时实测（scanner round_funnel / prober 存活与复活 / 上报复验 / 可派发与隧道分档），含每条数字的复现命令与瓶颈排序。
+
 ## design 与 archive（按日期归档的设计、交付与历史验收记录）
 
 - [design/2026-12-29-prod-acceptance-and-rollback.md](design/2026-12-29-prod-acceptance-and-rollback.md) — 2026-12-29 prod 验收与交付报告（指纹取舍 / 池质量 / 扫描吞吐 / vps-lax 节点）与回滚步骤。
