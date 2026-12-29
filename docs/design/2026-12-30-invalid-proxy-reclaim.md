@@ -141,10 +141,31 @@ unsupported 134 / unknown」和各自的 `tunnel_ok=1` 数并列展示——这�
 | **明文有效** | **446 / 530 = 84.2%** | 经代理 HTTP 取回显 |
 | **HTTPS 隧道有效** | **109~116 / 538 = ~21%** | 经代理 HTTPS 严验证书 |
 
-**淘汰前**（当前）：`available=538` 名义值，其中 HTTPS 可用 ~110（`tunnel_kind='ok'` 的
-93 条 + 少量 unknown 可用）。**淘汰后**（本任务交付后）：`dead_retirement` 把 4.3 万死
-库存按「最后一次决定性通过」分层，`≤7天` 优先复活、`无记录` 不占配额；inconclusive
-不再污染死因，死因统计恢复真实分布。**注意：本任务不含物理删除，死库存数量不变。**
+**淘汰前**（T5 交付时，未部署）：`available=538` 名义值，其中 HTTPS 可用 ~110
+（`tunnel_kind='ok'` 的 93 条 + 少量 unknown 可用）。**淘汰后**（T6 部署验收后）：
+`dead_retirement` 把 4.3 万死库存按「最后一次决定性通过」分层，`≤7天` 优先复活、
+`无记录` 不占配额；inconclusive 不再污染死因，死因统计恢复真实分布。
+**注意：本任务不含物理删除，死库存数量不变。**
+
+### 4.1 部署后实测（T6 端到端验收，2026-12-30 UTC 21:xx vps-lax）
+
+api-server 二进制重部署（19MB，`scripts/deploy-vps.sh --api-only`），AutoMigrate 建
+`last_alive_at` 列；prober 内嵌跑起来每 3 分钟一轮。部署后只读 SQL + 全量扫测口径：
+
+| 指标 | 部署后实测 | 说明 |
+|---|---|---|
+| fph-api / fph-scanner | 均 `active`；`/health` 200、`/healthz` 200 | 两服务新版本运行 |
+| `status=available` | 556 | 较部署前 538 抖动上升 |
+| `status=dead` | 43,692 | 死库存（不删） |
+| `last_alive_at IS NOT NULL` | 421 / 44762 | 新列已建并写入 |
+| available 中有 `last_alive_at` | 411 / 556 | 写入路径正常 |
+| dead 退休分层 | `≤7天`=10 / `7-30天`=0 / `>30天`=0 / `无记录`=43,682 | 与 SQL 独立计数一致 |
+| `insights` 端点 | HTTP 200（body `code:401` 需登录） | 无 panic，耗时 ~2ms |
+| 部署后明文有效 | 71.9% → **83.3%**（两次，回落至部署前 84.2%） | 71.9% 是一次免费池抖动 |
+| 部署后隧道 `ok` 分档 | 69.3%（门内 79/114） | 与部署前 67~70% 逐类一致 |
+
+**判据未回归**：隧道 `failed-chain` 0.0% / `unsupported` 2.9% / `ok` 69.3% 与部署前
+逐类一致，证明 T5 改动只影响「证据链/退休视图」，未改判活判死阈值。
 
 ## 5. 验证与反证
 
@@ -154,6 +175,9 @@ unsupported 134 / unknown」和各自的 `tunnel_ok=1` 数并列展示——这�
 - `bash scripts/arch-check.sh --strict`：`exit=0`，无违规（外部经 `internal/probe` 门面
   使用 retirement 常量，未直连子包）。
 - 反证：见 2.1，把 `dead_reason` 写回加回 inconclusive 分支后测试 FAIL，还原后转绿。
+- **部署态验证（T6）**：见 4.1，服务 active、`/health` 200、`last_alive_at` 列已建且
+  411 条 available 已写入、`dead_retirement` 四档 SQL 独立口径对账一致、insights 端点
+  HTTP 200 无 panic、部署前后明文/隧道全量扫测逐类一致（无回归）。
 
 ## 6. 遗留与风险
 
@@ -163,7 +187,10 @@ unsupported 134 / unknown」和各自的 `tunnel_ok=1` 数并列展示——这�
   `parseDeadCause` 区分。
 - **`cf<3` 的 515 条历史遗留不自动重置**：它们永远到不了 `DeadThreshold=3`，也不会被
   三轮连败判死；退休分层给它们一个「>30天/无记录」档，但本任务不改它们的 `dead` 状态。
-- **`last_alive_at` 列需部署**：prod 表尚无此列，需 api-server 重建部署后 AutoMigrate 创建；
-  部署前 `dead_retirement` 统计会因列缺失报错（gorm 迁移失败会被启动期校验挡住）。
+- **`last_alive_at` 列已部署**（2026-12-30 T6）：prod 表已由 AutoMigrate 创建、写入路径
+  验证正常（available 411/556 有值）；部署前该列缺失会让 `dead_retirement` 统计报错。
+- **历史死库存退休分档仍以「无记录」为主**（43,682/43,692）：这是历史导入行从来没写
+  `last_alive_at` 的结构性结果；退休视图给它们「无记录」档，本任务不复活它们，需后续
+  按配额抽样重探才有 `≤7天` 档证据。
 - **凭据轮换待用户拍板**：见 `docs/ops/2026-12-30-pool-effectiveness-audit.md` §9，
   本任务不涉及。
