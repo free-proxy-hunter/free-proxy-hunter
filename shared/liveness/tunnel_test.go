@@ -144,3 +144,71 @@ func TestTunnelProbeSkippedLeavesUnknown(t *testing.T) {
 		t.Fatalf("没跑探针却给出结论 %v（必须是未知 nil）", *got.TunnelOK)
 	}
 }
+
+// ---- 三态分类（2026-12-29 T3）----
+//
+// T3 验收 #2 要求三件事可区分：
+//   - CONNECT 被拒（含"读响应 EOF"）→ 真不支持（tunnel-connect）；
+//   - TLS 握手成功但链不可验证 → 原因含 failed-chain（TLS 层）；
+//   - 探针超时 → 未知（nil），不判死。
+//
+// classifyTunnelErr 是新增的分类辅助，把这两类写成**机器可读前缀**，
+// 让落库的 tunnel_error 不用再靠中文串猜类别。
+
+// TestClassifyTunnelErrPrefixedKinds 前缀可区分 SUPPORTED / FAILED-CHAIN。
+func TestClassifyTunnelErrPrefixedKinds(t *testing.T) {
+	// CONNECT 被拒（含 EOF，prod 上 44 条最常见形态）→ 不支持。
+	c := Candidate{IP: "127.0.0.1", Port: 1, Protocol: "http"}
+	err := verifyTunnelCapability(context.Background(), c, time.Second)
+	if err == nil {
+		t.Fatalf("不可达候选被当成可用隧道")
+	}
+	if got := classifyTunnelErr(err); got != TunnelKindUnsupported {
+		t.Fatalf("不可达 → %s, want %s（错误: %v）", got, TunnelKindUnsupported, err)
+	}
+
+	// 自签证书 → 链不可验证（不是"不支持"）。
+	// 复用上面的自签代理夹具构造。
+	cert := selfSignedCertForTest(t)
+	host, port := startRawProxyListener(t, func(conn net.Conn) {
+		defer conn.Close()
+		if !strings.HasPrefix(readConnectHead(t, conn), http.MethodConnect+" ") {
+			return
+		}
+		io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+		tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+		_ = tc.Handshake()
+	})
+	err = verifyTunnelCapability(context.Background(), Candidate{IP: host, Port: port, Protocol: "http"}, 2*time.Second)
+	if err == nil {
+		t.Fatalf("自签链路被当成可用隧道")
+	}
+	if got := classifyTunnelErr(err); got != TunnelKindFailedChain {
+		t.Fatalf("自签 → %s, want %s（错误: %v）", got, TunnelKindFailedChain, err)
+	}
+	if !strings.Contains(err.Error(), tunnelChainMarker) {
+		t.Fatalf("TLS 层错误的文本必须带机器可读标记 %q：%v", tunnelChainMarker, err)
+	}
+}
+
+// TestClassifyTunnelErrTimeoutIsUnknown 探针超时 → 未知（不判死）。
+func TestClassifyTunnelErrTimeoutIsUnknown(t *testing.T) {
+	// 起一个只 accept 不回包的代理：CONNECT 永远不会被应答，探针超时。
+	// 必须一直挂住直到测试结束——提前关连接会变成 "connection reset"，
+	// 那是拒绝类而不是超时类，测不到本次要的分类。
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	host, port := startRawProxyListener(t, func(conn net.Conn) {
+		defer conn.Close()
+		<-hold
+	})
+	// 单次尝试的 deadline 由 DialThroughProxy 统一定为 CallTimeout（4s），
+	// 这里传多大都一样；耗时约 4s。
+	err := verifyTunnelCapability(context.Background(), Candidate{IP: host, Port: port, Protocol: "http"}, time.Second)
+	if err == nil {
+		t.Fatalf("超时链路被当成可用隧道")
+	}
+	if got := classifyTunnelErr(err); got != TunnelKindUnknown {
+		t.Fatalf("超时 → %s, want %s（错误: %v）", got, TunnelKindUnknown, err)
+	}
+}

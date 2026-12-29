@@ -37,4 +37,5 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 
 - [design/2026-12-29-prod-acceptance-and-rollback.md](design/2026-12-29-prod-acceptance-and-rollback.md) — 2026-12-29 prod 验收与交付报告（指纹取舍 / 池质量 / 扫描吞吐 / vps-lax 节点）与回滚步骤。
 - [design/2026-12-29-scanner-candidate-rotation.md](design/2026-12-29-scanner-candidate-rotation.md) — 候选轮转：每轮公开列表验不同候选（冷却 3h、状态持久化、重叠率验收）。
+- [design/2026-12-29-tunnel-capability-tristate.md](design/2026-12-29-tunnel-capability-tristate.md) — 隧道能力三态（ok/unsupported/failed-chain/unknown）、`tunnel_kind`/`tunnel_probed_at` 字段与 `diag` 验收工具。
 - [archive/2026-09-29-scan-launch-acceptance.md](archive/2026-09-29-scan-launch-acceptance.md) — 2026-09-29 上线验收标准（已被后续判据与节点形态取代，仅作历史基线）。

@@ -37,9 +37,20 @@ const (
 	// **不计入连续失败**：代理本身仍在转发明文，判死会抹掉真实可用的资产。
 	ErrKindTunnelConnect
 	// ErrKindTunnelLegacy 隧道能建起来，但隧道内的 TLS 证书链不能通过校验
-	// （自签、中间人替换证书、主机名不匹配）。同样是「不能当 HTTPS 代理用」，
-	// 但原因在 TLS 层，不是代理拒绝转发。
+	// （自签、中间人替换证书、主机名不匹配、证书过期）。同样是「不能当
+	// HTTPS 代理用」，但原因在 TLS 层，不是代理拒绝转发。
+	//
+	// 字符串值为 "tunnel-tls"（历史值，报表与库里已有文本依赖它）；
+	// T3（2026-12-29）引入的机器可读前缀 **failed-chain** 附加在这类错误的
+	// 文本开头，见 tunnel.go 的 tunnelChainMarker——分类口径不变，只是让
+	// 「TLS 链不可验证」这一档在落库字段里可以被精确查询/计数。
 	ErrKindTunnelLegacy
+	// ErrKindTunnelTimeout 隧道探针**没拿到可用结论**（握手中途超时）。
+	//
+	// 既不是「代理拒绝隧道」，也不是「证书不可验证」——它可能只是慢。
+	// 这一类**不构成判死证据**，写回侧把 TunnelOK 留空（未知），由下一轮
+	// 重新探测（见 tunnel.go 的 classifyTunnelErr）。
+	ErrKindTunnelTimeout
 )
 
 func (k ErrorKind) String() string {
@@ -52,6 +63,8 @@ func (k ErrorKind) String() string {
 		return "tunnel-connect"
 	case ErrKindTunnelLegacy:
 		return "tunnel-tls"
+	case ErrKindTunnelTimeout:
+		return "tunnel-timeout"
 	default:
 		return "unspecified"
 	}
@@ -107,6 +120,11 @@ func combinedKind(a, b ErrorKind) ErrorKind {
 	}
 	if a == ErrKindTunnelLegacy || b == ErrKindTunnelLegacy {
 		return ErrKindTunnelLegacy
+	}
+	if a == ErrKindTunnelTimeout || b == ErrKindTunnelTimeout {
+		// 超时是「没有结论」，不能压过任何决定性分类；但它也高于
+		// Unspecified（至少说明走到了探针这一步）。
+		return ErrKindTunnelTimeout
 	}
 	return ErrKindUnspecified
 }

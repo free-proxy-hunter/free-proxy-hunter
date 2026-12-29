@@ -35,6 +35,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 )
 
@@ -58,12 +60,18 @@ const tunnelProbeTimeout = 3 * time.Second
 //   - 隧道建起来但 TLS 层不能过（证书链、主机名、协议不匹配）→ ErrKindTunnelLegacy
 //
 // 有这两类之一都说明：**这条代理此刻不是「用户能拿来打 HTTPS」的代理**。
+//
+// 第三类是「探针没拿到结论」（握手中途超时/net.Pipe 被取消）：返回
+// ErrKindTunnelTimeout，调用方（test.go）据此把 TunnelOK 留空而不是写 false。
 func verifyTunnelCapability(ctx context.Context, c Candidate, timeout time.Duration) error {
 	if timeout <= 0 || timeout > tunnelProbeTimeout {
 		timeout = tunnelProbeTimeout
 	}
 	conn, err := DialThroughProxy(ctx, c, tunnelProbeTarget, timeout)
 	if err != nil {
+		if isDialTimeout(err) {
+			return tunnelTimeoutErr("隧道探针超时（未拿到结论）: %v", err)
+		}
 		return tunnelErr("CONNECT 被拒或隧道未建立: %v", err)
 	}
 	defer conn.Close()
@@ -81,13 +89,113 @@ func verifyTunnelCapability(ctx context.Context, c Candidate, timeout time.Durat
 	// 握手会由 VerifiedChains 建立，但这里仍显式检查连接状态，避免「别人把
 	// VerifyPeerCertificate 覆盖成空实现」这类未来回归（特别是库模块）。
 	if herr := tlsConn.HandshakeContext(ctx); herr != nil {
-		return tlsErr("隧道内 TLS 握手/证书校验失败: %v", classifyTLS(herr))
+		// TLS 层超时同样「没结论」：慢代理的握手被 budget 砍断，不代表
+		// 它证书不可验证（prod 上曾把这类记成 tunnel-tls，把慢代理永久
+		// 挡在 HTTPS 池外）。
+		if isTimeoutErr(herr) {
+			return tunnelTimeoutErr("隧道内 TLS 握手超时（未拿到结论）: %v", herr)
+		}
+		return tlsErr("%s: %v", tunnelChainMarker, classifyTLS(herr))
 	}
 	state := tlsConn.ConnectionState()
 	if len(state.VerifiedChains) == 0 {
-		return tlsErr("TLS 已握手但没有任何可验证的证书链（疑似中间人替换）")
+		return tlsErr("%s: TLS 已握手但没有任何可验证的证书链（疑似中间人替换）", tunnelChainMarker)
 	}
 	return nil
+}
+
+// ---- 三态分类（2026-12-29 T3）----
+//
+// 落库的 tunnel_error 是一段 255 字符文本。T3 要求三态**可查询**：
+//   - 真不支持（CONNECT 被拒 / 读响应 EOF / 明文非 TLS）
+//   - TLS 链不可验证（自签 / 主机名 / 过期 / TLS 层中断）
+//   - 探针未拿到结论（超时）→ TunnelOK 留空（未知），下一轮重探
+//
+// 前两档是**决定性**结论（写 tunnel_ok=0），第三档不是。分类在错误产生处
+// 定，落库时把 TunnelKind 前缀写进 tunnel_error，统计侧按前缀计数，不再
+// 靠中文串猜（见 docs/design 与 scripts 里的查询口径）。
+
+// tunnelChainMarker 是「TLS 链不可验证」错误文本的机器可读标记。
+const tunnelChainMarker = "failed-chain"
+
+// TunnelKind 是一次隧道探针的结论档位。
+type TunnelKind string
+
+const (
+	// TunnelKindOK 探针通过（隧道建立且证书链可验证）。
+	TunnelKindOK TunnelKind = "ok"
+	// TunnelKindUnsupported 真不支持：代理拒绝 CONNECT / 隧道未建立。
+	TunnelKindUnsupported TunnelKind = "unsupported"
+	// TunnelKindFailedChain TLS 链不可验证（自签/主机名/过期/中间人替换）。
+	TunnelKindFailedChain TunnelKind = "failed-chain"
+	// TunnelKindUnknown 未拿到结论（超时 / 探针没跑）。
+	TunnelKindUnknown TunnelKind = "unknown"
+)
+
+// classifyTunnelErr 把探针错误压成三态档位之一（err 为 nil 时是 ok）。
+func classifyTunnelErr(err error) TunnelKind {
+	if err == nil {
+		return TunnelKindOK
+	}
+	switch ErrorKindOf(err) {
+	case ErrKindTunnelLegacy:
+		return TunnelKindFailedChain
+	case ErrKindTunnelConnect:
+		return TunnelKindUnsupported
+	default:
+		// 超时（ErrKindTunnelTimeout）与未分类都按「未知」：没拿到结论不是
+		// 判死证据。**绝不能**默认落到 unsupported——那会把慢代理永久挡在
+		// HTTPS 池外。
+		return TunnelKindUnknown
+	}
+}
+
+// ProbeTunnel 经候选跑一次隧道能力探针，返回三态档位与带前缀的原因文本。
+//
+// 这是**外部的唯一入口**（cmd/diag 的取池统计、未来的体检接口都用它）：
+// 档位口径与判据内部完全一致，不允许调用方自己再写一份「猜分类」。
+func ProbeTunnel(ctx context.Context, c Candidate, timeout time.Duration) (TunnelKind, string) {
+	if err := verifyTunnelCapability(ctx, c, timeout); err != nil {
+		return classifyTunnelErr(err), TunnelErrorText(err)
+	}
+	return TunnelKindOK, ""
+}
+
+// tunnelTimeoutErr 构造一条「探针没拿到结论」的失败（ErrKindTunnelTimeout）。
+func tunnelTimeoutErr(format string, args ...interface{}) error {
+	return &Error{Kind: ErrKindTunnelTimeout, Msg: fmt.Sprintf(format, args...)}
+}
+
+// isDialTimeout 报告拨号/握手是否因为**超时**失败（而不是被拒绝）。
+//
+// 同时认 net.Error.Timeout() 与 ctx deadline（DialThroughProxy 内部用
+// WithTimeout，超时即 context.DeadlineExceeded）。EOF、连接被重置、
+// 「拒绝 CONNECT」都不算超时。
+func isDialTimeout(err error) bool { return isTimeoutErr(err) }
+
+// isTimeoutErr 报告 err 是否是超时类错误。
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var nerr net.Error
+	if errors.As(err, &nerr) && nerr.Timeout() {
+		return true
+	}
+	// netdirect 用 os 层 deadline 时错误文本可能是 "i/o timeout"。
+	return strings.Contains(err.Error(), "i/o timeout")
+}
+
+// TunnelErrorText 把一次探针错误格式化成落库文本：**前缀带档位**，
+// 后面保留原有中文原因。成功时返回空串。
+func TunnelErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("[%s] %s", classifyTunnelErr(err), err.Error())
 }
 
 // classifyTLS 把 tls 错误压成一行中文，保留底层错误文本。
@@ -106,4 +214,3 @@ func classifyTLS(err error) error {
 	}
 	return err
 }
-

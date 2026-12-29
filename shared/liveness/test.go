@@ -79,8 +79,8 @@ type Result struct {
 	//
 	// pointer 是有意的：nil = 没跑过（探针预算用尽/协议不支持），false =
 	// 跑了且没过，true = 过了。写回侧把 nil 当「未知」而不是「不过」。
-	TunnelOK   *bool  `json:"tunnel_ok,omitempty"`
-	TunnelErr  string `json:"tunnel_err,omitempty"`
+	TunnelOK  *bool  `json:"tunnel_ok,omitempty"`
+	TunnelErr string `json:"tunnel_err,omitempty"`
 }
 
 // Test 经代理请求回显站，按应用层响应判定可用性。
@@ -162,13 +162,20 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 			if tunnelTimeout > tunnelPhaseCap {
 				tunnelTimeout = tunnelPhaseCap
 			}
-			ok := false
+			// 三态（2026-12-29 T3）：只有**拿到决定性结论**才写 TunnelOK。
+			// 探针超时（ErrKindTunnelTimeout）说明「没测出来」，写 false 会把
+			// 慢代理永久挡在 HTTPS 池外、且下一轮再也不会重试——所以留空
+			// （未知），原因照实记（带 [unknown] 前缀）。
 			if terr := verifyTunnelCapability(ctx, c, tunnelTimeout); terr != nil {
-				res.TunnelErr = terr.Error()
+				res.TunnelErr = TunnelErrorText(terr)
+				if classifyTunnelErr(terr) != TunnelKindUnknown {
+					ok := false
+					res.TunnelOK = &ok
+				}
 			} else {
-				ok = true
+				ok := true
+				res.TunnelOK = &ok
 			}
-			res.TunnelOK = &ok
 		}
 		return res
 	}
