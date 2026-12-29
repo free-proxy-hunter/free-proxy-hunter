@@ -36,6 +36,7 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 ## ops（按日期的实测与巡检记录）
 
 - [ops/2026-12-29-funnel-24h.md](ops/2026-12-29-funnel-24h.md) — 漏斗 24 小时实测（scanner round_funnel / prober 存活与复活 / 上报复验 / 可派发与隧道分档），含每条数字的复现命令与瓶颈排序。
+- [ops/2026-12-30-pool-effectiveness-audit.md](ops/2026-12-30-pool-effectiveness-audit.md) — 代理池有效性审计：442 条 available 三通道全量实测（84.8% 明文可用 / 12.7% HTTPS 可用 / 6.3% 真无效），首轮判死 70% 是抖动、现有判据 precision 80.6%。
 
 ## design 与 archive（按日期归档的设计、交付与历史验收记录）
 
