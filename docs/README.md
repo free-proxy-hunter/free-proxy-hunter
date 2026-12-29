@@ -1,0 +1,39 @@
+# docs 索引
+
+跨仓库架构与运维文档的唯一入口。新增文档按类别落 `docs/<类别>/`（plans / audits /
+design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；每篇在这里
+补一行索引。被取代的旧文档移入 `docs/archive/` 并保留索引条目。
+
+## 规则与架构（长期有效，不要随实现漂移）
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — 仓库规则（模块边界、门禁、判据唯一性等，机器可执行版是 `scripts/arch-check.sh`）。
+- [ARCHITECTURE-MAP.md](ARCHITECTURE-MAP.md) — 逐模块落位图与归属表（每个新包必须在这里登记）。
+- [SCALING.md](SCALING.md) — 单文件 400 行 / 单包 15 文件 / 单仓库 15 万行的规模约束与拆分流程。
+- [adr/](adr/) — 架构决策记录（编号递增，含 `0006-process-supervision-one-way.md` 等）。
+- [superpowers/](superpowers/) — 工作流技能包说明（非产品代码）。
+
+## 部署与运维
+
+- [vps-deployment.md](vps-deployment.md) — prod 部署形态与红线（含 aigchub-001 全量拆除记录）。
+- [distributed-scanning.md](distributed-scanning.md) — 三节点分片扫描、`--cidr-tasks`/`--shard` 与节点接入。
+- [scanner-ops-runbook.md](scanner-ops-runbook.md) — scanner 日常运维手册（启停、巡检、排障）。
+
+## 判据与供给（本仓库最容易被误解的两条链路）
+
+- [liveness-architecture.md](liveness-architecture.md) — 判据下沉 `shared/liveness` 的结构与「禁止第二套判据」门禁。
+- [proxy-pool-supply-vs-verification.md](proxy-pool-supply-vs-verification.md) — 「池里无效 IP 多」到底是验证停了还是供给停了。
+
+## scanner 评估与请求层
+
+- [scanner-fingerprint-vs-throughput.md](scanner-fingerprint-vs-throughput.md) — 指纹 vs 吞吐的取舍结论与三个重开条件。
+- [scanner-inventory.md](scanner-inventory.md) — scanner 现状盘点（代码量、开销、实测数字）。
+- [scanner-rust-assessment.md](scanner-rust-assessment.md) — 重写为 Rust 的成本收益测算与推荐结论。
+- [scanner-request-layer-inventory.md](scanner-request-layer-inventory.md) — 请求层盘点与可替换性分级。
+- [scanner-rci-request-layer.md](scanner-rci-request-layer.md) — RCI（rust-curl-impersonate）落地形态与 `scan.download_backend` 开关。
+- [scanner-rci-verification.md](scanner-rci-verification.md) — RCI Go 绑定的本机验证报告。
+- [scanner-refactor-plan.md](scanner-refactor-plan.md) — 代码治理重构计划（进行中的长期项）。
+
+## design 与 archive（按日期归档的设计、交付与历史验收记录）
+
+- [design/2026-12-29-prod-acceptance-and-rollback.md](design/2026-12-29-prod-acceptance-and-rollback.md) — 2026-12-29 prod 验收与交付报告（指纹取舍 / 池质量 / 扫描吞吐 / vps-lax 节点）与回滚步骤。
+- [archive/2026-09-29-scan-launch-acceptance.md](archive/2026-09-29-scan-launch-acceptance.md) — 2026-09-29 上线验收标准（已被后续判据与节点形态取代，仅作历史基线）。

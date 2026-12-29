@@ -28,6 +28,14 @@ import (
 const (
 	echoURLsPerTest = ipcheck.DefaultEchoAttempts
 	egressCacheTTL  = 5 * time.Minute
+	// tunnelPhaseCap 是隧道能力探针的预算上限（在通用目标 nonce 回显**之后**
+	// 还有剩余预算时才跑）。总预算 8s，egress 上限 4s、general 典型 0.3~1.5s，
+	// 剩下 2.5~3.7s 正好够一次健康的 CONNECT + TLS 握手。
+	//
+	// 实测依据（2026-12-29）：45 条 available 里 15 条隧道内的证书链不可验证、
+	// 27 条 http 系直接拒绝 CONNECT——这两种「用户拿它打 HTTPS 必失败」的
+	// 情况，此前判据完全看不到（判据只验明文）。
+	tunnelPhaseCap = 3 * time.Second
 	// egressPhaseCap 是「取回显」这一步的预算上限。总预算 8s，必须给后面的
 	// verifyGeneralTarget（通用目标 nonce 回显）留足空间——那才是决定性证据。
 	// 取一半 4s：足够一支健康的代理取回显（实测 0.4-1.3s），又不至于让慢站
@@ -61,6 +69,18 @@ type Result struct {
 	StageS   string `json:"stage,omitempty"`
 	EchoHost string `json:"echo_host,omitempty"`
 	TestedAt string `json:"tested_at"`
+	// TunnelOK 表示这条代理**通过隧道能力探针**：经它建 CONNECT/SOCKS 隧道到
+	// 一个 https 站点、且隧道内的证书链真能验证通过。只对「明文判活」成功的
+	// 结果有意义（Alive=false 时恒为 false）。
+	//
+	// 为什么单独一个字段（而不是并进 Alive）：它是「用户拿来打 HTTPS 能不能
+	// 用」的能力标记，与「此刻能不能转发明文」是两个事实。池与网关据此分层，
+	// 判死规则**不**因它变化（见 tunnel.go 的背景与 docs/liveness-architecture.md）。
+	//
+	// pointer 是有意的：nil = 没跑过（探针预算用尽/协议不支持），false =
+	// 跑了且没过，true = 过了。写回侧把 nil 当「未知」而不是「不过」。
+	TunnelOK   *bool  `json:"tunnel_ok,omitempty"`
+	TunnelErr  string `json:"tunnel_err,omitempty"`
 }
 
 // Test 经代理请求回显站，按应用层响应判定可用性。
@@ -133,6 +153,23 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 			continue
 		}
 		res.Alive = true
+		// 隧道能力探针：明文明判活之后，看它能不能被拿来打 HTTPS。
+		// **不消耗判活预算的前置条件**：剩余预算够一次 TLS 握手才跑；
+		// 不够就标 nil（未知），由写回侧按「未探测」处理——绝不把「没跑」
+		// 记成「不过」。
+		if remain := time.Until(deadline); remain >= tunnelPhaseCap/2 {
+			tunnelTimeout := remain
+			if tunnelTimeout > tunnelPhaseCap {
+				tunnelTimeout = tunnelPhaseCap
+			}
+			ok := false
+			if terr := verifyTunnelCapability(ctx, c, tunnelTimeout); terr != nil {
+				res.TunnelErr = terr.Error()
+			} else {
+				ok = true
+			}
+			res.TunnelOK = &ok
+		}
 		return res
 	}
 

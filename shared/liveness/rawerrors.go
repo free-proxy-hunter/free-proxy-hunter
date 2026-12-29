@@ -31,6 +31,15 @@ const (
 	// 或 200 但正文里没有可解析的出口 IP。链路是通的，结论不可用——
 	// 不计入连续失败，按短间隔复查。
 	ErrKindEchoReject
+	// ErrKindTunnelConnect 隧道能力类：明文转发没问题，但这条代理**拒绝
+	// 建立到目标的 TCP 隧道**（CONNECT 400/403/405/500/470、SOCKS 握手失败）。
+	// 用户打 HTTPS 时必经这一步，所以它是「不能当 HTTPS 代理用」的决定性证据。
+	// **不计入连续失败**：代理本身仍在转发明文，判死会抹掉真实可用的资产。
+	ErrKindTunnelConnect
+	// ErrKindTunnelLegacy 隧道能建起来，但隧道内的 TLS 证书链不能通过校验
+	// （自签、中间人替换证书、主机名不匹配）。同样是「不能当 HTTPS 代理用」，
+	// 但原因在 TLS 层，不是代理拒绝转发。
+	ErrKindTunnelLegacy
 )
 
 func (k ErrorKind) String() string {
@@ -39,6 +48,10 @@ func (k ErrorKind) String() string {
 		return "connect"
 	case ErrKindEchoReject:
 		return "echo-reject"
+	case ErrKindTunnelConnect:
+		return "tunnel-connect"
+	case ErrKindTunnelLegacy:
+		return "tunnel-tls"
 	default:
 		return "unspecified"
 	}
@@ -62,6 +75,19 @@ func echoRejectErr(format string, args ...interface{}) error {
 	return &Error{Kind: ErrKindEchoReject, Msg: fmt.Sprintf(format, args...)}
 }
 
+// tunnelErr 构造一条「隧道能力类」失败（默认隧道建不起来那一类）。
+//
+// 分类在错误产生处就定：tunnel.go 的「CONNECT 被拒」与「证书校验失败」
+// 是两类不同的东西，后者在测试里要说得出「是自签还是主机名错」。
+func tunnelErr(format string, args ...interface{}) error {
+	return &Error{Kind: ErrKindTunnelConnect, Msg: fmt.Sprintf(format, args...)}
+}
+
+// tlsErr 构造一条「隧道能建但 TLS 层不可用」的失败（ErrKindTunnelLegacy）。
+func tlsErr(format string, args ...interface{}) error {
+	return &Error{Kind: ErrKindTunnelLegacy, Msg: fmt.Sprintf(format, args...)}
+}
+
 // combinedKind 合并同一代理「正向」与「隧道」两条路径的失败分类。
 //
 // 原则：**只要有一条路径走到了回显站并被它拒绝，本次结论就是不可用**——
@@ -71,8 +97,16 @@ func combinedKind(a, b ErrorKind) ErrorKind {
 	if a == ErrKindEchoReject || b == ErrKindEchoReject {
 		return ErrKindEchoReject
 	}
+	// 隧道类不会与回显类同时出现（判据是先取回显、再验隧道），但保留
+	// 「连接类优先」的既有顺序：连接失败说明候选根本没把请求送出去。
 	if a == ErrKindConnect || b == ErrKindConnect {
 		return ErrKindConnect
+	}
+	if a == ErrKindTunnelConnect || b == ErrKindTunnelConnect {
+		return ErrKindTunnelConnect
+	}
+	if a == ErrKindTunnelLegacy || b == ErrKindTunnelLegacy {
+		return ErrKindTunnelLegacy
 	}
 	return ErrKindUnspecified
 }

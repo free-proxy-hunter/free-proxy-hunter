@@ -1,0 +1,3 @@
+{"level":"info","time":"2026-12-28T16:10:09.219Z",...,"budget":6479,"total_ips":6479,"queue_discarded":46021,"scanned_ips":6334,"found_proxies":169,"precheck_pass":279,"precheck_fail":6055,"elapsed":1954.633381397}
+{"level":"info","time":"2026-12-28T16:55:04.830Z",...,"budget":6479,"total_ips":6479,"queue_discarded":47301,"scanned_ips":6372,"found_proxies":190,"precheck_pass":321,"precheck_fail":6051,"elapsed":2158.931797219}
+{"level":"info","time":"2026-12-28T17:29:33.290Z",...,"budget":6479,"total_ips":6479,"queue_discarded":46774,"scanned_ips":6431,"found_proxies":188,"precheck_pass":265,"precheck_fail":6166,"elapsed":1628.314777024}

@@ -1,0 +1,1 @@
+{"queried_at":"2026-12-29T03:40Z","scope":"proxies WHERE status=available","tunnel_ok_1":8,"tunnel_ok_0":18,"tunnel_ok_null":469,"tunnel_error_top":["CONNECT 被拒或隧道未建立: 读取 CONNECT 响应失败: EOF = 6","上游代理拒绝 CONNECT: HTTP/1.1 400 = 2","上游返回非 HTTP 响应 = 1","隧道内 TLS 证书过期（2021-06-20） = 2","HTTP/1.1 403 Forbidden = 1"],"note":"新 api-server 部署后探活首个回填窗口；null 表示尚未被新判据探到"}
