@@ -45,4 +45,5 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [design/2026-12-29-dead-revive-pipeline.md](design/2026-12-29-dead-revive-pipeline.md) — 死库存复活链路：24h 兜底排期锁死、缺口按近期到期量算，线上 revive 从恒 0 到按轮兑现。
 - [design/2026-12-29-tunnel-capability-tristate.md](design/2026-12-29-tunnel-capability-tristate.md) — 隧道能力三态（ok/unsupported/failed-chain/unknown）、`tunnel_kind`/`tunnel_probed_at` 字段与 `diag` 验收工具。
 - [design/2026-12-30-liveness-budget-allocation.md](design/2026-12-30-liveness-budget-allocation.md) — 判据预算再分配：egress 不再借用 general 保底（`generalReserve=1s`）、正向与隧道兜底共享同一 deadline；含两处反证用例。
+- [design/2026-12-30-echo-rate-limit.md](design/2026-12-30-echo-rate-limit.md) — 回显站限流治理：ipinfo.io 65% 非 2xx 导致每判定必撞，改为 9 站清单重排 + 轮转取站 + 10 分钟冷却（仅 echo-reject 触发）；含站点矩阵与反证结果。
 - [archive/2026-09-29-scan-launch-acceptance.md](archive/2026-09-29-scan-launch-acceptance.md) — 2026-09-29 上线验收标准（已被后续判据与节点形态取代，仅作历史基线）。

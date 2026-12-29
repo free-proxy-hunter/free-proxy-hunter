@@ -40,13 +40,29 @@ import (
 //
 // 已移除的站点（不要加回来）：
 //   - httpbin.org/ip：实测直连 5s 超时，作为首个站点会拖慢每一轮；
-//   - api.ipify.org：本机只有 IPv6 可达，而判定只接受 IPv4；
 //   - ip.sb：回显 IPv6。
 //
+// 2026-12-30 调整（回显站限流治理）：ipinfo.io 从第 3 位降到中段，并把
+// icanhazip / checkip.amazonaws / ipify 换上。依据是 vps-lax 经 20 条真实
+// 代理的 6 站×代理矩阵：ipinfo.io 429/502 合计非 2xx 率 65%、ip.3322.net
+// 403+超时 60%、ifconfig.me 35%；而 ipv4.icanhazip.com 19/20 有 IP
+// （p50 0.52s）、checkip.amazonaws.com 17/20、api.ipify.org 17/20。
+// 限流是**按代理出口 IP** 的（vps 直连 6 站全 200），所以「同一站多试几次」
+// 没有意义，换成一批不按 IP 限流的站才是解；ipinfo 仍保留在中段做兜底，
+// 它最常给出的 429 是 echo-reject，不构成判死证据。
+//
+// api.ipify.org 此前因「本机只有 IPv6 可达」被移除，但那是本机链路问题：
+// vps 与经代理到达都是 IPv4（17/20），本机经代理亦可达。判定本身只接受
+// IPv4，站点回 IPv6 会被 ParseIPFromResponse 丢掉，不会造成误判。
+//
 // 多站冗余的意义：代理出口可能拦截个别站点或丢连接，单站失败不代表代理不
-// 转发；站点越多，「取不到出口 IP」的误杀越少。
+// 转发；站点越多，「取不到出口 IP」的误杀越少。调用方不要固定从头试
+// （见 DefaultEchoAttempts 与 liveness 的轮转语义）。
 var EchoURLs = []string{
 	"http://ident.me",
+	"http://ipv4.icanhazip.com",
+	"http://checkip.amazonaws.com",
+	"http://api.ipify.org",
 	"http://ifconfig.me/ip",
 	"http://ipinfo.io/json",
 	"http://ip.3322.net",

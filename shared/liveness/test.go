@@ -119,8 +119,13 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 	worstStage := StageUnspecified
 	lastEchoHost := ""
 	attempts := 0
-	for i, raw := range ipcheck.EchoURLs {
-		if i >= echoURLsPerTest || time.Now().After(deadline) {
+	// 取站走轮转：起点按次前进、被限流的站进冷却。判据若固定从
+	// EchoURLs[0] 起试前 3 站，一批共用出口的代理会反复撞同一处按 IP
+	// 的限流（2026-12-30 线上取证，见 ipcheck.EchoRotation 与
+	// docs/design/2026-12-30-echo-rate-limit.md）。
+	picks := defaultEchoRotation().Pick(ipcheck.EchoURLs, echoURLsPerTest)
+	for _, raw := range picks {
+		if time.Now().After(deadline) {
 			break
 		}
 		remain := time.Until(deadline)
@@ -144,6 +149,12 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 		lastEchoHost = EchoHostOf(raw)
 		ip, err := fetchEgress(ctx, c, raw, egressBudget)
 		if err != nil {
+			// 只有「回显站自己的拒绝」才让该站退出轮转：它是站方按出口 IP
+			// 的限流，换别的站大概率还能取到。连接类失败是候选自己的问题
+			// （丢连接/慢），与选哪个站无关，让站冷却反而会误伤好站。
+			if ErrorKindOf(err) == ErrKindEchoReject {
+				defaultEchoRotation().Reject(raw)
+			}
 			lastErr = err.Error()
 			worstKind = combinedKind(worstKind, ErrorKindOf(err))
 			worstStage = StageEgress
