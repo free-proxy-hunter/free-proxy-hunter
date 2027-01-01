@@ -44,6 +44,7 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [audits/2027-01-02-scanner-precheck-multistation.md](audits/2027-01-02-scanner-precheck-multistation.md) — 扫描器预筛多站容错落地（T1）：预筛由「只打 1 站」改为「并行 n 站共用一个预算、先到先得」，默认 3/上限 5，新增 round_funnel 的 precheck_fallback_pass 与 precheck_first_pass；含口径修正（被拒条目里只有 5.3% 是纯 echo-reject，期望收益是个位数百分比而非数量级）与 7 个单测证据。
 - [audits/2027-01-02-scanner-budget-calibration.md](audits/2027-01-02-scanner-budget-calibration.md) — 扫描预算自校准（T2）：把按理论成本算死的 21599 改成按上一轮实测吞吐填满目标时长（0.85 填充 / 单轮 ×1.5 放大上限 / 供给保护 / 收敛死区 / 200 下限），冷启动严格回落旧公式；含 prod 实测串行成本 2.78s vs 理论 3.5s 的算账、round_funnel 四个校准字段与 6 条口径陷阱。
 - [audits/2027-01-02-t6-liveness-rules-e2e.md](audits/2027-01-02-t6-liveness-rules-e2e.md) — T6 规则落地端到端回归（同批 492 条 / 21 万观测）：首发成功率决策 92.9%→97.1%、评估 91.2%→94.4%，判活率与误杀率不变；含顺序表 + leave-one-out + 反事实（echo-reject 计判死则判死 +144%）三重归因、T2/T3 为何为 0 的三重根因，以及「档位段已在窗口期上线故不入表」等 6 条口径局限与一条命令复现。
+- [audits/2027-01-02-report-inconclusive-park.md](audits/2027-01-02-report-inconclusive-park.md) — 上报复验按重试次数分档（T3）：attempts=1 的 echo-reject 改为入库待复验（新行 dead 起步 + `next_probe_at=now+5m`，5m<ClaimLease 8m 保证入库即到期可领；排序必须用 `ClaimOrderRecent` 否则被 4.4 万条积压埋掉），connect/tunnel 仍拒绝；含反事实配对基线（echo 组 31.5% 回活 vs connect 组 14.3%）、现网 54 条只读复验仅 1 条可用、5.4% 基线无出处的口径说明。
 - [audits/2027-01-01-liveness-overall-report.md](audits/2027-01-01-liveness-overall-report.md) — 探活优化总报告（T1~T4 汇总）：单次判死误杀 45.0 个百分点 → 30.0、网关端到端首发 0/20 → 59/70（84.3 个百分点），含误判率对比总表、四处固定代理缺陷（真因是「判据早就知道，消费侧没问」）、复现与回滚命令，以及决定能否封装付费产品的 5 条已知限制。
 
 ## plans（按日期的部署/改动计划与结果）
