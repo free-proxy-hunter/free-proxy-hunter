@@ -225,6 +225,17 @@ $ journalctl ... | grep -v "[GIN]" | grep -cE "ERROR|CRITICAL"            → 0
 
 结论：应用级 panic / ERROR 计数为 0，无重启，健康检查双入口均 ok。
 
+部署后 20 分钟（13:52 UTC）再跑一轮端到端复核，成功率未回落：
+
+```text
+$ bash /root/gateway-e2e.sh 5
+api_key_len=52
+rounds=5 target=https://api.ipify.org/ utc=2027-01-01T13:52:19Z
+first_attempt_ok=5/5
+pct_ok=100.0
+per_round:200(0.405595) 200(4.183424) 200(3.098273) 200(0.733646) 200(2.903062)
+```
+
 ## 回滚命令
 
 ```bash
