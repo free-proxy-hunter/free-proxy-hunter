@@ -101,12 +101,39 @@ func tlsErr(format string, args ...interface{}) error {
 	return &Error{Kind: ErrKindTunnelLegacy, Msg: fmt.Sprintf(format, args...)}
 }
 
+// decisiveKind 判断某个分类是否构成「候选自己不可用」的决定性证据。
+//
+// 回显站拒绝（echo-reject）与隧道探针超时（tunnel-timeout）都是**没结论**：
+// 前者是站方态度，后者是探针没跑出来。其余分类（连接不通、隧道建不起来、
+// TLS 不可用）说明请求确实没能穿过候选。
+func decisiveKind(k ErrorKind) bool {
+	switch k {
+	case ErrKindConnect, ErrKindTunnelConnect, ErrKindTunnelLegacy:
+		return true
+	}
+	return false
+}
+
 // combinedKind 合并同一代理「正向」与「隧道」两条路径的失败分类。
 //
-// 原则：**只要有一条路径走到了回显站并被它拒绝，本次结论就是不可用**——
-// 链路已通，只是回显站不待见我们（限流/拦截）。两条路径都停在连接阶段，
-// 才算候选自己的连接类失败。
+// 原则（2027-01-01 T1 基线修正）：**决定性的失败优先，回显站拒绝才是「没结论」**。
+//
+// 此前是反过来的——echo-reject 优先。后果是同一轮里「前一个回显站限流 + 后一个
+// 拿到出口 IP、通用目标 nonce 没回显」会被压成 echo-reject，而 Test 的
+// `Inconclusive = (worstKind == echo-reject)` 于是把 general 阶段的决定性失败
+// 当成「没结论」：不记失败、不判死、5 分钟回炉一次。prod 24h 实测这类标签
+// 4180 次，涉及代理里 92.7% 同时也出现过 egress/echo-reject。
+//
+// 新规则：任何一条路径拿到了决定性失败证据（连接不通 / 隧道建不起来 / TLS 不可用），
+// 本次结论就是决定性的；只有**全部路径都停在回显站拒绝**（或都没分类）才算没结论。
+// 合并顺序保持「连接类 > 隧道类 > 超时 > 未分类」。
 func combinedKind(a, b ErrorKind) ErrorKind {
+	if decisiveKind(a) {
+		return a
+	}
+	if decisiveKind(b) {
+		return b
+	}
 	if a == ErrKindEchoReject || b == ErrKindEchoReject {
 		return ErrKindEchoReject
 	}

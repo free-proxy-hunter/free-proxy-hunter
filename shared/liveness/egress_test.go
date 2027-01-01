@@ -19,14 +19,16 @@ import (
 type fakeProxyMode int
 
 const (
-	modeEchoOK        fakeProxyMode = iota // 正常转发回显
-	modeEcho429                            // 所有回显站都回 429（回显站按 IP 限流）
-	modeEchoJunk                           // 200 但正文没有可解析的 IP（CDN 错误页）
-	modeConnectRefuse                      // 握手直接拒绝（上游不转发）
-	modeForwardSlow                        // 正向拖 3s 后 502，隧道仍正常
-	modeEchoBlackhole                      // 回显站请求永不响应（拖到客户端预算耗尽），通用目标正常回显
-	modeEchoSlowOne                        // 第 1 个回显请求挂住，之后就正常（验证 general 仍有保底）
-	modeBudgetStarve                       // 回显：正向慢 3.95s 后 502、隧道慢 3.5s 才回显；通用目标慢 0.7s 才回显
+	modeEchoOK             fakeProxyMode = iota // 正常转发回显
+	modeEcho429                                 // 所有回显站都回 429（回显站按 IP 限流）
+	modeEchoJunk                                // 200 但正文没有可解析的 IP（CDN 错误页）
+	modeConnectRefuse                           // 握手直接拒绝（上游不转发）
+	modeForwardSlow                             // 正向拖 3s 后 502，隧道仍正常
+	modeEchoBlackhole                           // 回显站请求永不响应（拖到客户端预算耗尽），通用目标正常回显
+	modeEchoSlowOne                             // 第 1 个回显请求挂住，之后就正常（验证 general 仍有保底）
+	modeBudgetStarve                            // 回显：正向慢 3.95s 后 502、隧道慢 3.5s 才回显；通用目标慢 0.7s 才回显
+	modeEchoThenNoForward                       // 第 1 个回显站 429；第 2 个回显站正常给 IP；通用目标 200 但不回显 nonce
+	modeGeneralRateLimited                      // 回显全部正常；通用目标回 429 且正文为空（ip-api 免费额度打满的真身）
 )
 
 // startFakeProxyMode 起一个行为可控的假代理：
@@ -82,6 +84,15 @@ func (g *slowGate) reset() {
 	g.used = false
 }
 
+// noForwardLimited 判断本次请求打的是不是「被限流的那一站」。
+//
+// 按站点路径判定而不是按连接序号：线上限流是站方按**出口 IP** 算的，
+// 与候选走正向还是隧道无关，所以同一个站的两条路径必须一起 429。
+// 站点路径由用例里的 EchoURLs 决定（见 modeEchoThenNoForward）。
+func noForwardLimited(all string) bool {
+	return strings.Contains(all, "/limited")
+}
+
 func handleModeProxyConn(conn net.Conn, mode fakeProxyMode) {
 	defer conn.Close()
 	br := bufio.NewReader(conn)
@@ -130,6 +141,36 @@ func handleModeProxyConn(conn net.Conn, mode fakeProxyMode) {
 			// 挂住不回，等客户端自己的 deadline 到期断开。
 			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 			_, _ = io.Copy(io.Discard, br)
+		default:
+			writeResp("200 OK", "当前 IP：203.0.113.9  来自于：XX")
+		}
+		return
+	}
+	// modeGeneralRateLimited：回显全好，但通用目标站（ip-api 免费额度）回
+	// 429 且正文为空。这是 prod 24h 里 `general/*` 失败的主形态之一：
+	// 候选明明能转发，被判成「通用目标不可达」。
+	if mode == modeGeneralRateLimited {
+		if isGeneral {
+			writeResp("429 Too Many Requests", "")
+			return
+		}
+		writeResp("200 OK", "当前 IP：203.0.113.9  来自于：XX")
+		return
+	}
+	// modeEchoThenNoForward：还原 prod 里 `stage=general, error_kind=echo-reject`
+	// 的真身——第 1 个回显站 429（站方按出口 IP 限流），第 2 个回显站正常给 IP，
+	// 进 general 阶段后目标 200 却**不回显 nonce**（候选根本没转发，决定性失败）。
+	//
+	// 修复前 combinedKind 让 echo-reject 压过一切 → 这条记录被写成「没结论」，
+	// 真失败被吞掉、5 分钟后回炉烧配额（2027-01-01 基线：24h 里这类 233 条）。
+	if mode == modeEchoThenNoForward {
+		switch {
+		case isGeneral:
+			// 通用目标：200 但正文不含 nonce（判据要求正文含下发的串）。
+			writeResp("200 OK", `{"status":"fail"}`)
+		case noForwardLimited(all):
+			// 被限流的站：正向与隧道两条路径都 429（同一出口 IP 一起限流）。
+			writeResp("429 Too Many Requests", "")
 		default:
 			writeResp("200 OK", "当前 IP：203.0.113.9  来自于：XX")
 		}
@@ -293,6 +334,91 @@ func TestTestVerdictEchoRejectionNotConclusive(t *testing.T) {
 	}
 	if res.EchoHost != "echo.test" {
 		t.Fatalf("回显站主机应为 echo.test，得到 %q", res.EchoHost)
+	}
+}
+
+// TestTestVerdictGeneralTargetRateLimitIsInconclusive：通用目标站自己限流
+// （429 + 空正文）时，判定必须是「没结论」，不能判死候选。
+//
+// 背景（2027-01-01 prod 实测）：通用目标是 ip-api.com 免费额度，同一出口
+// 60 次请求第 7 次就 429、且正文为空；readBodyText 故意不看状态码，于是
+// 空正文 → 不含 nonce → 一律记 ErrKindConnect（决定性失败）。
+// 24h 里 `general/*` 占失败总量 18%，这批代理三成在 30 分钟内又观测到活。
+func TestTestVerdictGeneralTargetRateLimitIsInconclusive(t *testing.T) {
+	useFixedServerEgress(t)
+	freshRotation(t)
+	oldURLs := ipcheck.EchoURLs
+	t.Cleanup(func() { ipcheck.EchoURLs = oldURLs })
+	ipcheck.EchoURLs = []string{"http://echo.test/ok"}
+
+	proxyIP, proxyPort := startFakeProxyMode(t, modeGeneralRateLimited)
+	p := Candidate{IP: proxyIP, Port: proxyPort, Protocol: "http"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	res := Test(ctx, p, 8*time.Second)
+
+	if res.Alive {
+		t.Fatalf("通用目标没回显 nonce 不可能是 Alive")
+	}
+	if !res.Inconclusive {
+		t.Fatalf("目标站限流（429 空正文）应判「没结论」，实际按决定性失败处理：kind=%s stage=%s err=%s",
+			res.ErrorKindS, res.StageS, res.Error)
+	}
+	if res.ErrorKind != ErrKindEchoReject {
+		t.Fatalf("分类应为 echo-reject（站方态度），得到 %v", res.ErrorKind)
+	}
+	if res.Stage != StageGeneral {
+		t.Fatalf("失败阶段应为 general，得到 %v", res.Stage)
+	}
+}
+
+// TestTestVerdictGeneralDecisiveFailureNotInconclusive：回显站限流之后拿到了
+// 出口 IP、但通用目标没回显 nonce——这是**决定性失败**，不是「没结论」。
+//
+// 背景（2027-01-01 prod 24h 基线）：`stage=general, error_kind=echo-reject`
+// 出现 4180 次，涉及代理 233 条、其中 230 条其实活着但 24h 内另有 general
+// 阶段的决定性失败。根因是 combinedKind 让 echo-reject 压过 connect，而
+// Test 的 `Inconclusive = (worstKind == echo-reject)` 于是把真失败写成
+// 「没结论」——不记失败、不判死、5 分钟回炉烧配额，死代理永远淘汰不掉。
+//
+// 修复后规则：决定性失败优先；只有全部路径都停在回显站拒绝才算没结论。
+func TestTestVerdictGeneralDecisiveFailureNotInconclusive(t *testing.T) {
+	useFixedServerEgress(t)
+	freshRotation(t)
+	oldURLs := ipcheck.EchoURLs
+	t.Cleanup(func() { ipcheck.EchoURLs = oldURLs })
+	// 第 1 站按出口 IP 限流（429），第 2 站肯回显——还原 prod 的真实序列。
+	ipcheck.EchoURLs = []string{"http://echo.test/limited", "http://echo.test/ok"}
+
+	proxyIP, proxyPort := startFakeProxyMode(t, modeEchoThenNoForward)
+	p := Candidate{IP: proxyIP, Port: proxyPort, Protocol: "http"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	res := Test(ctx, p, 8*time.Second)
+
+	if res.Alive {
+		t.Fatalf("通用目标没回显 nonce 不可能是 Alive")
+	}
+	if res.Inconclusive {
+		// 修复前这里会命中：标签被写成 echo-reject，24h 里 4180 次。
+		t.Fatalf("通用目标决定性失败被写成「没结论」（Inconclusive=true）：kind=%s stage=%s err=%s",
+			res.ErrorKindS, res.StageS, res.Error)
+	}
+	if res.ErrorKind != ErrKindConnect {
+		t.Fatalf("失败的分类应为 connect（决定性），得到 %v（错误：%s）", res.ErrorKind, res.Error)
+	}
+	// 判死证据的结构化字段：落在 general 阶段、报的是最后打的那一站。
+	if res.Stage != StageGeneral {
+		t.Fatalf("失败阶段应为 general，得到 %v", res.Stage)
+	}
+	if res.EchoHost != "echo.test" {
+		t.Fatalf("回显站主机应为 echo.test，得到 %q", res.EchoHost)
+	}
+	// 出口 IP 仍应被记下（这是「链路通、候选没转发」的证据链）。
+	if res.EgressIP == "" {
+		t.Fatalf("第 2 站肯回显，EgressIP 不应为空")
 	}
 }
 

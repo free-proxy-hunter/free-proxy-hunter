@@ -177,9 +177,11 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 		// （它们只会回固定错误页，连不到我们指定的目标）。
 		if gerr := verifyGeneralTarget(ctx, c, time.Until(deadline)); gerr != nil {
 			lastErr = fmt.Sprintf("出口 IP %s，但通用目标不可达: %v", ip, gerr)
-			// 通用目标不可达说明候选没有真的把请求送出去（TUN 代答在这里
-			// 不会帮它），是候选自己的失败。
-			worstKind = combinedKind(worstKind, ErrKindConnect)
+			// 分类**照实沿用** general 阶段的错误（2027-01-01 修正）：
+			// 目标站自己限流/拦截时是 echo-reject（没结论），只有候选连不上
+			// 或没转发才是 connect。此处曾写死成 ErrKindConnect——ip-api 免费
+			// 额度（实测 6~45 次/分钟）一满，整池就被判决定性失败。
+			worstKind = combinedKind(worstKind, ErrorKindOf(gerr))
 			worstStage = StageGeneral
 			continue
 		}
@@ -261,36 +263,66 @@ func verifyGeneralTarget(ctx context.Context, c Candidate, timeout time.Duration
 	// （「出口 IP 有了，但通用目标不可达: connection reset by peer」），
 	// 库存里 socks 系一条都复验不新鲜。
 	var body string
+	var status int
 	var ferr error
 	switch strings.ToLower(c.Protocol) {
 	case "http", "https", "http_proxy", "http-proxy":
-		body, ferr = fetchBody(ctx, c, rawURL, generalTargetHost, timeout)
+		status, body, ferr = fetchBody(ctx, c, rawURL, generalTargetHost, timeout)
 	default:
-		body, ferr = fetchBodyViaTunnel(ctx, c, rawURL, generalTargetHost, timeout)
+		status, body, ferr = fetchBodyViaTunnel(ctx, c, rawURL, generalTargetHost, timeout)
 	}
 	if ferr != nil {
 		return ferr
 	}
-	if !strings.Contains(body, nonce) {
-		return fmt.Errorf("目标未回显下发标记（候选可能没有真的转发）")
+	return generalVerdict(status, body, nonce)
+}
+
+// targetRejected 判断通用目标站的状态码是不是「站方自己的态度」。
+//
+// 通用目标是 ip-api.com 的**免费额度**（实测同一出口 60 次请求第 7 次就 429，
+// 且 429 的响应体为空）。这类状态码与「候选没转发」是两件事：前者说明请求
+// 确实穿过了候选抵达目标站，只是站方不待见我们。
+func targetRejected(status int) bool {
+	return status == http.StatusTooManyRequests ||
+		status == http.StatusForbidden ||
+		status >= 500
+}
+
+// generalVerdict 把「通用目标的状态码 + 正文」翻译成判定结论。纯函数。
+//
+// 判定顺序（2027-01-01 prod 实测驱动）：
+//  1. 正文含 nonce → 判活。这是唯一的决定性正向证据。
+//  2. 状态码属于站方拒绝 → **没结论**（echo-reject）。请求已经到了目标站，
+//     只是被限流/拦截；把它记成候选的连接失败，会让 ip-api 的免费额度窗口
+//     变成整池判死（24h 里 `general/*` 占失败总量 18%，其中三成在 30 分钟内
+//     又观测到活）。
+//  3. 其余（200 但没有 nonce、3xx 落到别的页面）→ 候选没转发，决定性失败。
+func generalVerdict(status int, body, nonce string) error {
+	if strings.Contains(body, nonce) {
+		return nil
 	}
-	return nil
+	if targetRejected(status) {
+		return echoRejectErr("通用目标站返回 HTTP %d（站方限流/拦截，非候选不可达）", status)
+	}
+	return connectErr("目标未回显下发标记（候选可能没有真的转发）")
 }
 
 // fetchBodyViaTunnel 对 socks 系候选：先经它建隧道到目标，再在隧道内发
 // 相对请求行（等价于直连目标）。这与 gateway 对 socks 上游的转发方式一致。
-func fetchBodyViaTunnel(ctx context.Context, c Candidate, rawURL, hostHeader string, timeout time.Duration) (string, error) {
+//
+// 返回状态码与正文：状态码是「目标站自己的态度」的证据，判定见 generalVerdict。
+func fetchBodyViaTunnel(ctx context.Context, c Candidate, rawURL, hostHeader string, timeout time.Duration) (int, string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("目标地址无效: %w", err)
+		return 0, "", fmt.Errorf("目标地址无效: %w", err)
 	}
 	conn, err := DialThroughProxy(ctx, c, HostPort(u), timeout)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return "", err
+		return 0, "", err
 	}
 	host := hostHeader
 	if host == "" {
@@ -299,19 +331,20 @@ func fetchBodyViaTunnel(ctx context.Context, c Candidate, rawURL, hostHeader str
 	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: FreeProxyHunter/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
 		u.RequestURI(), host)
 	if _, err := io.WriteString(conn, req); err != nil {
-		return "", fmt.Errorf("发送请求失败: %w", err)
+		return 0, "", fmt.Errorf("发送请求失败: %w", err)
 	}
 	br := bufio.NewReader(io.LimitReader(conn, maxBodyBytes))
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet, URL: u})
 	if err != nil {
-		return "", fmt.Errorf("读取响应失败: %w", err)
+		return 0, "", fmt.Errorf("读取响应失败: %w", err)
 	}
 	defer resp.Body.Close()
-	return readBodyText(resp)
+	body, err := readBodyText(resp)
+	return resp.StatusCode, body, err
 }
 
-// fetchBody 经候选取回目标响应正文（不解析 IP，供内容判据使用）。
-func fetchBody(ctx context.Context, c Candidate, rawURL, hostHeader string, timeout time.Duration) (string, error) {
+// fetchBody 经候选取回目标响应（状态码 + 正文；不解析 IP，供内容判据使用）。
+func fetchBody(ctx context.Context, c Candidate, rawURL, hostHeader string, timeout time.Duration) (int, string, error) {
 	proxyURL := &url.URL{Scheme: "http", Host: c.Addr()}
 	if c.RequireAuth {
 		proxyURL.User = url.UserPassword(c.AuthUsername, c.AuthPassword)
@@ -327,17 +360,18 @@ func fetchBody(ctx context.Context, c Candidate, rawURL, hostHeader string, time
 	client := &http.Client{Transport: tr, Timeout: timeout}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	if hostHeader != "" {
 		req.Host = hostHeader
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
-	return readBodyText(resp)
+	body, err := readBodyText(resp)
+	return resp.StatusCode, body, err
 }
 
 // readBodyText 读取响应正文，不做 IP 解析。
