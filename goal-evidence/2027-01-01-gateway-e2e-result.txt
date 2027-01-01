@@ -1,0 +1,44 @@
+# T4 网关端到端实测原始输出（vps-lax，2027-01-01）
+
+## 部署前基线（旧二进制 md5 17495f69e8546f0688a9c6905a018206）
+utc（部署前基线，同一脚本、同一目标、同一 API Key）
+first_attempt_ok=0/20
+first_attempt_fail=20/20
+pct_ok=0.0
+per_round:000 000 000 ... 000   (20 个全 000)
+失败原因（curl -v）：X-Proxy-IP: 199.116.114.11:4145 / X-Proxy-Protocol: socks4
+                    SSL certificate problem: self-signed certificate in certificate chain
+
+## 部署后（md5 28c52b4f...：只含陈旧门，不含隧道必要条件）
+utc=2027-01-01T13:24:21Z
+first_attempt_ok=0/20
+pct_ok=0.0
+诊断：巡检已把最后复验时间写进 last_check_at（13:23:53），但仍派发同一上游 →
+说明陈旧门不是充分条件，真因在判据侧（详见文末判据实测）。
+
+## 部署后第二版（md5 42d512dd001890ba4ca62a05fe0ddf3d：含「HTTPS 隧道能力是派发必要条件」）
+utc=2027-01-01T13:32:22Z
+first_attempt_ok=19/20  pct_ok=95.0
+utc 稍后 30 轮
+first_attempt_ok=22/30  pct_ok=73.3   (低成本抖动，见下方 12 轮连测)
+utc 稍后 20 轮 HTTPS
+first_attempt_ok=18/20  pct_ok=90.0
+utc 稍后 20 轮 HTTP 目标 http://ip-api.com/json/
+first_attempt_ok=18/20  pct_ok=90.0   (2 个 429 是 ip-api 免费额度，不是代理失败)
+12 轮连续失败抓取：0 次失败
+
+## 汇总（部署后 HTTPS）
+59/70 = 84.3%   （19+22+18 / 20+30+20）
+部署前 0/20 = 0.0%
+
+## 关键日志
+13:23:53 [fixed-proxy-verify] 本轮=1 通过=1 失败=0   （旧口径：只看 res.Alive）
+13:32:02 [fixed-proxy-verify] 本轮=1 通过=0 失败=1   （新口径：HTTPS 隧道不可验证 → broken）
+库内该行终态：state=broken, last_check_at=2027-01-01 13:32:02.793
+last_check_error=建立隧道失败: 连接上游代理 199.116.114.11:4145 失败: dial tcp ... i/o timeout
+
+## 判据直接实测该上游（VPS 视角，probe.Test 8s）
+alive=true tunnel_ok=false
+tunnel_err="[failed-chain] 证书内容无效（reason=1）：x509: certificate has expired
+ or is not yet valid: current time 2027-01-01T13:29:23Z is after 2021-06-20T14:48:58Z"
+——判据自己早就给出了决定性结论，是派发侧没读它。

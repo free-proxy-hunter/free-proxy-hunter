@@ -42,6 +42,10 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [audits/2027-01-01-liveness-verdict-repair.md](audits/2027-01-01-liveness-verdict-repair.md) — 判据口径修复与同批样本重测：判死误杀 33.4%→30.0%（-3.4pt）、兼顾填补 62 条「真死被漏记」；含 ip-api 免费额度实测（第 7 次请求即 429）、判死阈值扫描反例（K=4 反而更差）、socks4 空 userid 死锁的现场 A/B 证伪（60 条差异 0），并明列 5 条被否假设。
 - [audits/2027-01-01-availability-tiers.md](audits/2027-01-01-availability-tiers.md) — 付费可用度分层（plain/stable/tunnel 三档 + 逐级派发）：HTTPS 客户首发命中隧道可用从 15.2%→100%、明文首发 75.3%→84.7%；含 prod 553 条重算、档位×tunnel_kind 交叉验证、补货与选池刻意不同口径的原因，以及「网关无请求级失败表」这一关联指标缺口说明。
 
+## plans（按日期的部署/改动计划与结果）
+
+- [plans/2027-01-01-t4-tier-deploy.md](plans/2027-01-01-t4-tier-deploy.md) — 档位派发 + 固定代理派发门上 prod：查出并修掉三处缺陷（`Pick` 无陈旧门 / `MarkResult` 从不写 `last_check_at` / **派发门槛没读判据的隧道结论**），网关端到端首发成功 0/20 → 59/70（84.3%），含回滚锚点 md5、旧口径结论作废的数据迁移步骤与触发条件。
+
 ## design 与 archive（按日期归档的设计、交付与历史验收记录）
 
 - [design/2026-12-29-prod-acceptance-and-rollback.md](design/2026-12-29-prod-acceptance-and-rollback.md) — 2026-12-29 prod 验收与交付报告（指纹取舍 / 池质量 / 扫描吞吐 / vps-lax 节点）与回滚步骤。
