@@ -1,0 +1,165 @@
+pool_rows=493 sample_proxies=492 obs_in_sample=210801
+span=2026-12-25 18:14 ~ 2027-01-01 18:12 (UTC)  classify_window=30m0s  min_obs=3
+fail_observations(29660): connect=15121 echo-reject=14385 unspecified=154 
+label_source: 库内真实标签=28904（97.5%） 时间窗口推断=756（2.5%）
+fail_by_stage: (空)=0 egress=21882 general=7022 
+
+===== 逐档结果（同批样本 492 条 / 观测 210801 条）=====
+注：误杀率 = 判死后该窗口内状态回到 available 的比例（口径②）。
+口径                                           判活率   误杀率(1h)  误杀率(24h)     隧道档    首发(决策)    首发(评估)     判死
+改前（c7a1344 线上口径）                           97.6%    41.2%    87.4%   15.9%    92.9%    91.2%    793
+改前 + T2 失败分档                               97.6%    41.2%    87.4%   15.9%    92.9%    91.2%    793
+改前 + T2 + T3 延迟进分                          97.6%    41.2%    87.4%   15.9%    92.9%    91.2%    793
+改前 + T2 + T3 + 评分定序(6c5a3af)               97.6%    41.2%    87.4%   15.9%    91.9%    91.6%    793
+改后（HEAD：+ T5 复合定序）                         97.6%    41.2%    87.4%   15.9%    97.1%    94.4%    793
+
+===== 逐档明细 =====
+
+--- 改前（c7a1344 线上口径） ---
+观测 210801（alive 181141 / 无结论 14385 / 决定性失败 15275）
+1) 期末判活率                : 480/492 = 97.6%
+2) 误杀率（分母 793 次判死）
+   ①判死后又出现 alive      : 30m0s=36.7% 1h0m0s=45.1% 6h0m0s=66.0% 24h0m0s=89.7%
+   ②判死后状态回到 available: 30m0s=35.1% 1h0m0s=41.2% 6h0m0s=62.7% 24h0m0s=87.4%
+   报告口径取 1h 的②: 327/793 = 41.2%
+3) 档位分布（期末）           : plain 33.5% | stable 50.8% | tunnel 15.9%
+4) 首发成功率（240时点×2路径）
+   决策口径（当时最新观测 alive）  : 446/480 = 92.9%（无可核对 0）
+   评估口径（之后30分钟内首条观测）: 435/477 = 91.2%
+   期中判死 793 次；首选新鲜档 首档468 / 10~30分钟12 / 过期0
+   判死触发类型 : connect=788 unspecified=5 
+   误杀触发类型 : connect=322 unspecified=5 
+   · proxy=182 判死@12-27 19:57 by=connect(stage=egress echo=ipinfo.io) 复活@+56s
+   · proxy=186 判死@12-27 23:35 by=connect(stage=egress echo=ipinfo.io) 复活@+3m57s
+   · proxy=19957 判死@12-28 00:46 by=connect(stage=egress echo=ipinfo.io) 复活@+3m19s
+   · proxy=3025 判死@12-28 01:18 by=connect(stage=egress echo=ident.me) 复活@+4m45s
+   · proxy=244 判死@12-28 03:38 by=connect(stage=egress echo=ifconfig.me) 复活@+58m20s
+   阶段命中 healthyOnly    : 1
+   阶段命中 tier-stable    : 239
+   阶段命中 tier-tunnel    : 239
+   阶段命中 verifiedTwin   : 1
+
+--- 改前 + T2 失败分档 ---
+观测 210801（alive 181141 / 无结论 14385 / 决定性失败 15275）
+1) 期末判活率                : 480/492 = 97.6%
+2) 误杀率（分母 793 次判死）
+   ①判死后又出现 alive      : 30m0s=36.7% 1h0m0s=45.1% 6h0m0s=66.0% 24h0m0s=89.7%
+   ②判死后状态回到 available: 30m0s=35.1% 1h0m0s=41.2% 6h0m0s=62.7% 24h0m0s=87.4%
+   报告口径取 1h 的②: 327/793 = 41.2%
+3) 档位分布（期末）           : plain 33.5% | stable 50.8% | tunnel 15.9%
+4) 首发成功率（240时点×2路径）
+   决策口径（当时最新观测 alive）  : 446/480 = 92.9%（无可核对 0）
+   评估口径（之后30分钟内首条观测）: 435/477 = 91.2%
+   期中判死 793 次；首选新鲜档 首档468 / 10~30分钟12 / 过期0
+   判死触发类型 : connect=788 unspecified=5 
+   误杀触发类型 : connect=322 unspecified=5 
+   · proxy=182 判死@12-27 19:57 by=connect(stage=egress echo=ipinfo.io) 复活@+56s
+   · proxy=186 判死@12-27 23:35 by=connect(stage=egress echo=ipinfo.io) 复活@+3m57s
+   · proxy=19957 判死@12-28 00:46 by=connect(stage=egress echo=ipinfo.io) 复活@+3m19s
+   · proxy=3025 判死@12-28 01:18 by=connect(stage=egress echo=ident.me) 复活@+4m45s
+   · proxy=244 判死@12-28 03:38 by=connect(stage=egress echo=ifconfig.me) 复活@+58m20s
+   阶段命中 healthyOnly    : 1
+   阶段命中 tier-stable    : 239
+   阶段命中 tier-tunnel    : 239
+   阶段命中 verifiedTwin   : 1
+
+--- 改前 + T2 + T3 延迟进分 ---
+观测 210801（alive 181141 / 无结论 14385 / 决定性失败 15275）
+1) 期末判活率                : 480/492 = 97.6%
+2) 误杀率（分母 793 次判死）
+   ①判死后又出现 alive      : 30m0s=36.7% 1h0m0s=45.1% 6h0m0s=66.0% 24h0m0s=89.7%
+   ②判死后状态回到 available: 30m0s=35.1% 1h0m0s=41.2% 6h0m0s=62.7% 24h0m0s=87.4%
+   报告口径取 1h 的②: 327/793 = 41.2%
+3) 档位分布（期末）           : plain 33.5% | stable 50.8% | tunnel 15.9%
+4) 首发成功率（240时点×2路径）
+   决策口径（当时最新观测 alive）  : 446/480 = 92.9%（无可核对 0）
+   评估口径（之后30分钟内首条观测）: 435/477 = 91.2%
+   期中判死 793 次；首选新鲜档 首档468 / 10~30分钟12 / 过期0
+   判死触发类型 : connect=788 unspecified=5 
+   误杀触发类型 : connect=322 unspecified=5 
+   · proxy=182 判死@12-27 19:57 by=connect(stage=egress echo=ipinfo.io) 复活@+56s
+   · proxy=186 判死@12-27 23:35 by=connect(stage=egress echo=ipinfo.io) 复活@+3m57s
+   · proxy=19957 判死@12-28 00:46 by=connect(stage=egress echo=ipinfo.io) 复活@+3m19s
+   · proxy=3025 判死@12-28 01:18 by=connect(stage=egress echo=ident.me) 复活@+4m45s
+   · proxy=244 判死@12-28 03:38 by=connect(stage=egress echo=ifconfig.me) 复活@+58m20s
+   阶段命中 healthyOnly    : 1
+   阶段命中 tier-stable    : 239
+   阶段命中 tier-tunnel    : 239
+   阶段命中 verifiedTwin   : 1
+
+--- 改前 + T2 + T3 + 评分定序(6c5a3af) ---
+观测 210801（alive 181141 / 无结论 14385 / 决定性失败 15275）
+1) 期末判活率                : 480/492 = 97.6%
+2) 误杀率（分母 793 次判死）
+   ①判死后又出现 alive      : 30m0s=36.7% 1h0m0s=45.1% 6h0m0s=66.0% 24h0m0s=89.7%
+   ②判死后状态回到 available: 30m0s=35.1% 1h0m0s=41.2% 6h0m0s=62.7% 24h0m0s=87.4%
+   报告口径取 1h 的②: 327/793 = 41.2%
+3) 档位分布（期末）           : plain 33.5% | stable 50.8% | tunnel 15.9%
+4) 首发成功率（240时点×2路径）
+   决策口径（当时最新观测 alive）  : 441/480 = 91.9%（无可核对 0）
+   评估口径（之后30分钟内首条观测）: 438/478 = 91.6%
+   期中判死 793 次；首选新鲜档 首档468 / 10~30分钟12 / 过期0
+   判死触发类型 : connect=788 unspecified=5 
+   误杀触发类型 : connect=322 unspecified=5 
+   · proxy=182 判死@12-27 19:57 by=connect(stage=egress echo=ipinfo.io) 复活@+56s
+   · proxy=186 判死@12-27 23:35 by=connect(stage=egress echo=ipinfo.io) 复活@+3m57s
+   · proxy=19957 判死@12-28 00:46 by=connect(stage=egress echo=ipinfo.io) 复活@+3m19s
+   · proxy=3025 判死@12-28 01:18 by=connect(stage=egress echo=ident.me) 复活@+4m45s
+   · proxy=244 判死@12-28 03:38 by=connect(stage=egress echo=ifconfig.me) 复活@+58m20s
+   阶段命中 healthyOnly    : 1
+   阶段命中 tier-stable    : 239
+   阶段命中 tier-tunnel    : 239
+   阶段命中 verifiedTwin   : 1
+
+--- 改后（HEAD：+ T5 复合定序） ---
+观测 210801（alive 181141 / 无结论 14385 / 决定性失败 15275）
+1) 期末判活率                : 480/492 = 97.6%
+2) 误杀率（分母 793 次判死）
+   ①判死后又出现 alive      : 30m0s=36.7% 1h0m0s=45.1% 6h0m0s=66.0% 24h0m0s=89.7%
+   ②判死后状态回到 available: 30m0s=35.1% 1h0m0s=41.2% 6h0m0s=62.7% 24h0m0s=87.4%
+   报告口径取 1h 的②: 327/793 = 41.2%
+3) 档位分布（期末）           : plain 33.5% | stable 50.8% | tunnel 15.9%
+4) 首发成功率（240时点×2路径）
+   决策口径（当时最新观测 alive）  : 466/480 = 97.1%（无可核对 0）
+   评估口径（之后30分钟内首条观测）: 451/478 = 94.4%
+   期中判死 793 次；首选新鲜档 首档459 / 10~30分钟21 / 过期0
+   判死触发类型 : connect=788 unspecified=5 
+   误杀触发类型 : connect=322 unspecified=5 
+   · proxy=182 判死@12-27 19:57 by=connect(stage=egress echo=ipinfo.io) 复活@+56s
+   · proxy=186 判死@12-27 23:35 by=connect(stage=egress echo=ipinfo.io) 复活@+3m57s
+   · proxy=19957 判死@12-28 00:46 by=connect(stage=egress echo=ipinfo.io) 复活@+3m19s
+   · proxy=3025 判死@12-28 01:18 by=connect(stage=egress echo=ident.me) 复活@+4m45s
+   · proxy=244 判死@12-28 03:38 by=connect(stage=egress echo=ifconfig.me) 复活@+58m20s
+   阶段命中 healthyOnly    : 1
+   阶段命中 tier-stable    : 239
+   阶段命中 tier-tunnel    : 239
+   阶段命中 verifiedTwin   : 1
+
+===== 规则归因（相邻两档之差 = 该规则单独贡献）=====
+规则                                           判活率Δ   误杀Δ(1h) 误杀Δ(24h)     隧道档Δ    首发Δ(决策)    首发Δ(评估)
+T2 失败分档                                     +0.0     +0.0    +0.0    +0.0      +0.0      +0.0
+T3 延迟进分                                     +0.0     +0.0    +0.0    +0.0      +0.0      +0.0
+评分定序（6c5a3af）                               +0.0     +0.0    +0.0    +0.0      -1.0      +0.4
+T5 复合定序                                     +0.0     +0.0    +0.0    +0.0      +5.2      +2.7
+合计（改前→改后）                                   +0.0     +0.0    +0.0    +0.0      +4.2      +3.2
+
+===== 逐条关掉（leave-one-out，相对 HEAD）=====
+HEAD 基准: 判活率 97.6% 误杀(状态复活) 1h=41.2% 24h=87.4% 首发决策 97.1% 首发评估 94.4%（判死 793 次）
+关掉哪条                                         判活率Δ   误杀Δ(1h) 误杀Δ(24h)    首发Δ(决策)    首发Δ(评估)
+HEAD − T2 失败分档                              +0.0     +0.0    +0.0      +0.0      +0.0
+HEAD − T3 延迟进分                              +0.0     +0.0    +0.0      +0.0      +0.0
+HEAD − 评分定序（回 last_check_time）              +0.0     +0.0    +0.0      -4.2      -3.2
+HEAD − T5 复合定序（回评分定序）                       +0.0     +0.0    +0.0      -5.2      -2.7
+
+===== 反事实诊断：echo-reject 若判死（T2 保护作用的量级）=====
+HEAD 判死 793 次 → 反事实 1938 次（+144.4%）；判活率 97.6% → 94.9%；误杀 1h(状态复活) 41.2% → 68.6%、24h 87.4% → 93.7%
+反事实最大的判死触发类型：connect=889 echo-reject=1034 unspecified=15 
+
+注：T4（复验排期一致性矩阵 d4124bb）不在消融表内——重放按真实观测流推进、不复刻排期，本任务测不到；档位段（c7a1344）在窗口期已部署，两套口径都带。
+
+===== T3 诊断：期末评分与延迟分布（改前 vs 改后）=====
+口径                                              评分100顶格       speed<1s
+改前（c7a1344 线上口径）                                  61.6%          66.7%
+改后（HEAD：+ T5 复合定序）                                60.8%          66.7%
+改前期末评分分布 : 0-49=79 100(顶格)=303 50-69=38 70-84=47 85-99=26 
+改后期末评分分布 : 0-49=97 100(顶格)=299 50-69=28 70-84=42 85-99=27 

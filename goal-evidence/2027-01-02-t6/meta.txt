@@ -1,0 +1,7 @@
+utc=2027-01-01T18:14:18Z
+checks_total=540357
+checks_min=2026-12-02 13:49:42.035
+checks_max=2027-01-01 18:12:33.374
+checks_7d=426934
+available=493
+dead=44387
