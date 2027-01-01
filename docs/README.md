@@ -57,4 +57,5 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [design/2026-12-30-echo-rate-limit.md](design/2026-12-30-echo-rate-limit.md) — 回显站限流治理：ipinfo.io 65% 非 2xx 导致每判定必撞，改为 9 站清单重排 + 轮转取站 + 10 分钟冷却（仅 echo-reject 触发）；含站点矩阵与反证结果。
 - [design/2026-12-30-tunnel-dispatch-visibility.md](design/2026-12-30-tunnel-dispatch-visibility.md) — 隧道能力分级：四档落库口径（unknown 不写 tunnel_ok）、派发硬约束（HTTPS 目标永不用 tunnel_ok=0，NULL 保留）与统计页 `tunnel_kinds` 维度；含 prod 实测分布 75/505 可过隧道。
 - [design/2026-12-30-invalid-proxy-reclaim.md](design/2026-12-30-invalid-proxy-reclaim.md) — 无效代理淘汰：inconclusive 不写死因（修 24,698 条污染）、`last_alive_at` 与退休四档分层、场景分层的淘汰边界（明文 84.2% / HTTPS ~21%，61~110 条 ok 子集）；含 530 条全量实测基线与反证，以及 T6 部署后端到端验收（明文 83.3%、隧道 ok 69.3% 逐类无回归）。
+- [design/2027-01-02-liveness-rule-complexity.md](design/2027-01-02-liveness-rule-complexity.md) — 探活规则复杂化（T1~T4）：回显形态校验（两站 IP 相等实测 100% 一致 → 否决该规则）、失败按 `error_kind` 六档权重、延迟四档评分进选池定序（含 keyset 游标必须与 ORDER BY 同构的漏行缺陷）、明文×`tunnel_kind` 一致性矩阵（failed-chain 5m / unknown 10m，死库存不套短周期）。
 - [archive/2026-09-29-scan-launch-acceptance.md](archive/2026-09-29-scan-launch-acceptance.md) — 2026-09-29 上线验收标准（已被后续判据与节点形态取代，仅作历史基线）。
