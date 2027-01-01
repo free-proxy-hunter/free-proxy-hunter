@@ -63,7 +63,9 @@ if isinstance(f, dict):
             "candidates_in", "candidates_capped", "rotation_unseen",
             "rotation_reused", "rotation_overlap_prev", "rotation_overlap_rate",
             "total_ips", "queue_discarded", "scanned_ips", "found_proxies",
-            "precheck_pass", "precheck_fail", "report_delivered", "report_failed"]
+            "precheck_pass", "precheck_fail", "report_delivered", "report_failed",
+            "budget_limited_by", "budget_raw_target", "budget_measured_cost_s",
+            "budget_cold"]
     out["round_funnel"] = {k: f.get(k) for k in keys}
 else:
     out["round_funnel"] = None
