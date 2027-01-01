@@ -28,12 +28,21 @@ const (
 	egressVerifyAttempts = 3
 )
 
-// fetchEgress 经代理取回显页，返回响应体里的公网 IPv4。
+// echoReply 是一次回显站尝试的原始结果：解析出的公网 IPv4 + 原始正文。
+//
+// 正文是必须带出来的：判据要拿它做形态校验（ipcheck.LooksLikeIPEcho），
+// 否则被劫持成 HTML 错误页的 2xx 响应里那个 IP 会被当成出口。
+type echoReply struct {
+	IP   string // 响应体里解析出的公网 IPv4（形态是否合法由调用方校验）
+	Body string // 原始响应正文
+}
+
+// fetchEgress 经代理取回显页，返回响应体里的公网 IPv4 与原始正文。
 //
 // 按协议分派：HTTP 代理先走正向（绝对 URI），失败再走隧道兜底——大量免费
 // HTTP 代理只支持正向、不支持 CONNECT，全用隧道会把它们误判为死；SOCKS 系
 // 直接走隧道（它们不认绝对 URI 请求行）。
-func fetchEgress(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (string, error) {
+func fetchEgress(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (echoReply, error) {
 	switch strings.ToLower(c.Protocol) {
 	case "http", "https", "http_proxy", "http-proxy":
 		// 正向与隧道兜底**共享同一个 deadline**（调用方给 timeout 就是这一
@@ -47,19 +56,19 @@ func fetchEgress(ctx context.Context, c Candidate, rawURL string, timeout time.D
 		ctx, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
 
-		ip, ferr := fetchForward(ctx, c, rawURL, timeout)
+		rep, ferr := fetchForward(ctx, c, rawURL, timeout)
 		if ferr == nil {
-			return ip, nil
+			return rep, nil
 		}
 		remain := time.Until(deadline)
 		if remain <= 0 {
-			return "", ferr
+			return echoReply{}, ferr
 		}
-		ip, terr := fetchTunnel(ctx, c, rawURL, remain)
+		rep, terr := fetchTunnel(ctx, c, rawURL, remain)
 		if terr == nil {
-			return ip, nil
+			return rep, nil
 		}
-		return "", &Error{
+		return echoReply{}, &Error{
 			Kind: combinedKind(ErrorKindOf(ferr), ErrorKindOf(terr)),
 			Msg:  fmt.Sprintf("正向失败: %v；隧道失败: %v", ferr, terr),
 		}
@@ -69,7 +78,7 @@ func fetchEgress(ctx context.Context, c Candidate, rawURL string, timeout time.D
 }
 
 // fetchForward 用标准库的 HTTP 代理客户端发正向请求，认证由 URL.User 处理。
-func fetchForward(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (string, error) {
+func fetchForward(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (echoReply, error) {
 	proxyURL := &url.URL{Scheme: "http", Host: c.Addr()}
 	if c.RequireAuth {
 		proxyURL.User = url.UserPassword(c.AuthUsername, c.AuthPassword)
@@ -88,61 +97,79 @@ func fetchForward(ctx context.Context, c Candidate, rawURL string, timeout time.
 	client := &http.Client{Transport: tr, Timeout: timeout}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", connectErr("构造请求失败: %v", err)
+		return echoReply{}, connectErr("构造请求失败: %v", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", connectErr("正向请求失败: %v", err)
+		return echoReply{}, connectErr("正向请求失败: %v", err)
 	}
 	defer resp.Body.Close()
-	return readEchoBody(resp)
+	rep, err := readEchoBody(resp)
+	if err != nil {
+		return echoReply{}, err
+	}
+	return rep, nil
 }
 
 // fetchTunnel 经上游隧道（HTTP CONNECT / SOCKS4 / SOCKS5，由本包按
 // 协议握手）连到回显站，手写一个最小 HTTP 请求。
-func fetchTunnel(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (string, error) {
+func fetchTunnel(ctx context.Context, c Candidate, rawURL string, timeout time.Duration) (echoReply, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", connectErr("回显地址无效: %v", err)
+		return echoReply{}, connectErr("回显地址无效: %v", err)
 	}
 	conn, err := DialThroughProxy(ctx, c, HostPort(u), timeout)
 	if err != nil {
 		// 隧道建不起来：连接/握手类失败（候选自己或它的上游拒连）。
-		return "", connectErr("建立隧道失败: %v", err)
+		return echoReply{}, connectErr("建立隧道失败: %v", err)
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return "", err
+		return echoReply{}, err
 	}
 
 	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: FreeProxyHunter/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
 		u.RequestURI(), u.Host)
 	if _, err := io.WriteString(conn, req); err != nil {
-		return "", connectErr("发送请求失败: %v", err)
+		return echoReply{}, connectErr("发送请求失败: %v", err)
 	}
 
 	br := bufio.NewReader(io.LimitReader(conn, maxBodyBytes))
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet, URL: u})
 	if err != nil {
-		return "", connectErr("读取回显响应失败: %v", err)
+		return echoReply{}, connectErr("读取回显响应失败: %v", err)
 	}
 	defer resp.Body.Close()
-	return readEchoBody(resp)
+	rep, err := readEchoBody(resp)
+	if err != nil {
+		return echoReply{}, err
+	}
+	return rep, nil
 }
 
-// readEchoBody 校验状态码、读取正文并提取公网 IPv4。
-func readEchoBody(resp *http.Response) (string, error) {
+// readEchoBody 校验状态码、读取正文并提取公网 IPv4，同时带出正文供
+// 调用方做形态校验（见 echoReply 的说明）。
+func readEchoBody(resp *http.Response) (echoReply, error) {
 	if !ipcheck.IsSuccessStatus(resp.StatusCode) {
 		// 403/429/5xx 是回显站自己的态度（限流、CDN 拦截、站方故障）。
 		// 把它记成候选的连接失败，会让「回显站今天不待见我们」变成整池判死，
 		// 见 rawerrors.go 的背景说明。
-		return "", echoRejectErr("回显站返回 HTTP %d", resp.StatusCode)
+		return echoReply{}, echoRejectErr("回显站返回 HTTP %d", resp.StatusCode)
 	}
 	body := ipcheck.ReadBody(resp, maxBodyBytes)
-	if ip := ipcheck.ParseIPFromResponse(body); ip != "" {
-		return ip, nil
+	ip := ipcheck.ParseIPFromResponse(body)
+	if ip == "" {
+		// 2xx 但没有可解析的出口 IP：这是回显站的内容问题（CDN 错误页、被
+		// 改写），不是候选没转发——链路已通，结论不可用。
+		return echoReply{}, echoRejectErr("回显响应中没有可解析的公网出口 IP")
 	}
-	// 2xx 但没有可解析的出口 IP：这是回显站的内容问题（CDN 错误页、被
-	// 改写），不是候选没转发——链路已通，结论不可用。
-	return "", echoRejectErr("回显响应中没有可解析的公网出口 IP")
+	// 形态校验（2027-01-02）：**解析出 IP 不等于拿到了回显**。prod 实测里
+	// 回显站会回 2xx 的 HTML 错误页（nginx 500 / CDN 拦截页），页里恰好含
+	// 一个公网 IPv4——只看状态码和正则就会把这个 IP 当成候选的出口，于是一条
+	// 根本没被证明在转发的代理拿到「活」的证据（shared/ipcheck 包注释第
+	// 8-13 行记录的正是这个漂移）。规则与 scanner 准入侧共用同一实现。
+	if !ipcheck.LooksLikeIPEcho(body, ip) {
+		return echoReply{}, echoRejectErr("回显响应形态不像 IP 回显（疑似劫持页，解析出 %s）", ip)
+	}
+	return echoReply{IP: ip, Body: body}, nil
 }

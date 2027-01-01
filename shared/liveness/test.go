@@ -92,6 +92,21 @@ type Result struct {
 	// 跑了且没过，true = 过了。写回侧把 nil 当「未知」而不是「不过」。
 	TunnelOK  *bool  `json:"tunnel_ok,omitempty"`
 	TunnelErr string `json:"tunnel_err,omitempty"`
+	// EchoChecks 是交叉确认里每个回显站的记账（判活路径上至少两站；判死
+	// 路径上只在拿到过形态合法出口之后才有）。只用于复核，不参与判定。
+	EchoChecks []EchoCheck `json:"echo_checks,omitempty"`
+	// EchoAgree 表示两个以上回显站给出的出口 IP 是否一致。nil = 只有一站
+	// 给出合法出口（无从比对）。**不一致不影响判活**：prod 实测两站一致率
+	// 100%，一致性没有区分力，只作为「出口是否稳定」的记账项。
+	EchoAgree *bool `json:"echo_agree,omitempty"`
+}
+
+// EchoCheck 是一次回显站尝试的记账。
+type EchoCheck struct {
+	Host string `json:"host"`
+	// IP 是该站解析出的公网 IPv4；只有通过形态校验（LooksLikeIPEcho）的
+	// 才非空——被劫持的 HTML 错误页里那个 IP 不得记进来。
+	IP string `json:"ip,omitempty"`
 }
 
 // Test 经代理请求回显站，按应用层响应判定可用性。
@@ -117,7 +132,7 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 	// 的限流（2026-12-30 线上取证，见 ipcheck.EchoRotation 与
 	// docs/design/2026-12-30-echo-rate-limit.md）。
 	picks := defaultEchoRotation().Pick(ipcheck.EchoURLs, echoURLsPerTest)
-	for _, raw := range picks {
+	for i, raw := range picks {
 		if time.Now().After(deadline) {
 			break
 		}
@@ -140,7 +155,7 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 		}
 		attempts++
 		lastEchoHost = EchoHostOf(raw)
-		ip, err := fetchEgress(ctx, c, raw, egressBudget)
+		rep, err := fetchEgress(ctx, c, raw, egressBudget)
 		if err != nil {
 			// 只有「回显站自己的拒绝」才让该站退出轮转：它是站方按出口 IP
 			// 的限流，换别的站大概率还能取到。连接类失败是候选自己的问题
@@ -153,6 +168,7 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 			worstStage = StageEgress
 			continue
 		}
+		ip := rep.IP
 		res.Target = raw
 		res.EgressIP = ip
 		res.LatencyMS = time.Since(start).Milliseconds()
@@ -179,6 +195,9 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 			continue
 		}
 		res.Alive = true
+		// 首站的合法回显记为交叉确认的第一站；隧道探针之后再取第二站（见
+		// confirm.go：单站成功无法区分「候选真转发」与「这一站被劫持」）。
+		recordFirstEcho(&res, raw, ip)
 		// 隧道能力探针：明文明判活之后，看它能不能被拿来打 HTTPS。
 		// **不消耗判活预算的前置条件**：剩余预算够一次 TLS 握手才跑；
 		// 不够就标 nil（未知），由写回侧按「未探测」处理——绝不把「没跑」
@@ -203,6 +222,9 @@ func Test(ctx context.Context, c Candidate, timeout time.Duration) Result {
 				res.TunnelOK = &ok
 			}
 		}
+		// 交叉确认放在隧道探针之后：判活已定，此时才有富余预算，且不抢
+		// generalReserve（见 confirm.go 的说明）。
+		crossConfirm(ctx, c, picks[i+1:], deadline, &res)
 		return res
 	}
 

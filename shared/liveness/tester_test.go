@@ -100,7 +100,7 @@ func TestFetchEgressThroughHTTPProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetchEgress: %v", err)
 	}
-	if got != "203.0.113.9" {
+	if got.IP != "203.0.113.9" {
 		t.Fatalf("egress = %q, want 203.0.113.9", got)
 	}
 }
