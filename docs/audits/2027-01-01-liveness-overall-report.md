@@ -106,7 +106,8 @@ cd shared && go test ./liveness/... -count=1
 cd free-proxy-hunter-api-server && go test ./internal/probe/... ./internal/pool/... ./internal/fixedproxy/... ./internal/worker/... -count=1
 
 # 网关端到端（在 vps-lax 本机执行，脚本读库取 active key 且不打印）
-ssh vps-lax 'bash /root/gateway-e2e.sh'    # 见 goal-evidence/2027-01-01-gateway-e2e.sh
+scp goal-evidence/2027-01-01-gateway-e2e.sh vps-lax:/root/gateway-e2e.sh
+ssh vps-lax 'bash /root/gateway-e2e.sh 20'
 ```
 
 回滚：`install -m755 /root/fph-deploy-backup/api-server.pre-tier-20270101 /opt/fph/api-server/api-server`
