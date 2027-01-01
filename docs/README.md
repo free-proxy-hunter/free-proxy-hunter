@@ -39,6 +39,7 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [ops/2026-12-30-pool-effectiveness-audit.md](ops/2026-12-30-pool-effectiveness-audit.md) — 代理池有效性审计：442 条 available 三通道全量实测（84.8% 明文可用 / 12.7% HTTPS 可用 / 6.3% 真无效），首轮判死 70% 是抖动、现有判据 precision 80.6%。
 - [audits/2026-12-31-prod-pool-sample-effectiveness.md](audits/2026-12-31-prod-pool-sample-effectiveness.md) — prod 池抽样有效率（131 条分层抽样，两轮收敛 73.3% / 单次 51.1% / 活样本隧道率 22.9%），含与 12-30 全量审计的口径差异与 protocol 映射坑。
 - [audits/2027-01-01-liveness-error-baseline.md](audits/2027-01-01-liveness-error-baseline.md) — 探活错误率基线（单次判死误杀 45.0% / 3 轮收敛 24.6% / 判活可靠性 84.6%）、Inconclusive 标签混用导致 26.6% 失败被漏记、死库存 24h 只捞 1.2%，含付费可用度阈值（L2 稳定档仅 40 条）与只读复跑脚本。
+- [audits/2027-01-01-liveness-verdict-repair.md](audits/2027-01-01-liveness-verdict-repair.md) — 判据口径修复与同批样本重测：判死误杀 33.4%→30.0%（-3.4pt）、兼顾填补 62 条「真死被漏记」；含 ip-api 免费额度实测（第 7 次请求即 429）、判死阈值扫描反例（K=4 反而更差）、socks4 空 userid 死锁的现场 A/B 证伪（60 条差异 0），并明列 5 条被否假设。
 
 ## design 与 archive（按日期归档的设计、交付与历史验收记录）
 
