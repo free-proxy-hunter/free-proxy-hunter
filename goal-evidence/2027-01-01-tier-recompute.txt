@@ -1,0 +1,55 @@
+
+===== 0 采集时间 =====
+utc=2027-01-01T12:59:54Z
+
+===== 1 新档位口径下的池规模（三档计数与占比） =====
+total	552	100.0
+tunnel	84	15.2
+stable	316	57.2
+plain	151	27.4
+
+===== 2 各档的隧道能力实况（tunnel_ok / tunnel_kind 分布，验证分档没有把能打 HTTPS 的分错） =====
+plain	unsupported	70
+plain	failed-chain	34
+plain	ok	31
+plain	unknown	15
+plain		1
+stable	failed-chain	220
+stable	unsupported	85
+stable	unknown	9
+stable	ok	3
+tunnel	ok	76
+tunnel	unknown	8
+
+===== 3 各档最近一次检查的成败（单次判定会把多少失败混进付费池） =====
+plain	151	71	47.0
+stable	317	0	0.0
+tunnel	84	0	0.0
+
+===== 4 近三次检查全成活的比例（档位的「稳定性」定义在真实观测上的落点） =====
+streak<2	151	0	0.0
+streak>=2	400	308	77.0
+
+===== 5 按协议看付费可用量（哪类协议撑得起 HTTPS 档） =====
+http	256	65	25.4
+socks4	150	6	4.0
+socks5	146	13	8.9
+
+===== 6 网关侧关联指标：可复核来源说明 =====
+see comment: prod has no request-level gateway failure table (checked via show tables + journalctl grep)
+
+===== 7 派发策略回放：旧口径（全池随机）vs 新口径（档位逐级）的首发成功率 =====
+new_policy(tier=plain)	151	54.5
+new_policy(tier=stable)	317	84.7
+new_policy(tier=tunnel)	84	77.2
+old_policy(all available)	552	75.3
+
+===== 8 新口径的有效池规模（付费客户按档位能拿到的条数，含回退链） =====
+tunnel_only	84
+tunnel+stable(HTTPS 首两档)	401
+all(含 plain 兜底)	552
+
+===== 9 HTTPS(CONNECT) 客户视角：旧口径首发命中「真能打隧道」的概率 vs 新口径 =====
+old: first pick hits tunnel-capable	15.2
+old: first pick hits non-tunnel-capable	84.6
+new: first pick hits tunnel-capable (TierTunnel 首档)	100.0
