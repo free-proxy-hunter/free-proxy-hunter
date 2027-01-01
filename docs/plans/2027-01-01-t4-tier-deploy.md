@@ -198,6 +198,33 @@ ssh vps-lax 'sudo -n systemctl restart fph-api'   # 巡检启动即跑一轮
 - 部署后剩余失败是**随机抖动**（上游是免费扫描池，单次成功率本就 50~70%），
   连续 12 轮抓取失败样本时 0 次失败；30 轮那组 73.3% 属同批样本的正常波动。
 
+### 部署后连续运行观察
+
+部署时钟：`ActiveEnterTimestamp=2027-01-01 13:32:01 UTC`。复核时点为
+`2027-01-01 13:48 UTC`（≈16 分钟），现场命令与输出：
+
+```text
+$ systemctl is-active fph-api                 → active
+$ systemctl show fph-api -p NRestarts         → NRestarts=0
+$ curl -s http://127.0.0.1:53361/health       → {"status":"ok"}
+$ curl -s http://127.0.0.1:18080/health       → {"status":"ok"}
+$ md5sum /opt/fph/api-server/api-server       → 42d512dd001890ba4ca62a05fe0ddf3d
+$ journalctl -u fph-api --since "2027-01-01 13:15:00" | grep -c "panic:"   → 0
+$ journalctl ... | grep -v "[GIN]" | grep -cE "ERROR|CRITICAL"            → 0
+```
+
+`grep -ciE "panic|ERROR"` 会得到 11 行，**逐行核对后全部是外部噪声**，不是
+本次改动引入的告警：
+
+- 9 行是 `[GIN] ... | 404 |` 的**互联网扫描请求**（`192.255.143.141`、`23.238.1.218`
+  在探 `/api/v1/db/auth/password/reset/nuclei</script>...`、`onerror=alert(...)`），
+  属公网 IP 的常规指纹/漏洞探测，部署前就一直在刷；
+- 1 行是真上游失败：`上游 165.154.162.73:8888 失败(... 拒绝 CONNECT: 502)，换代理重试`——
+  这正是**新加的重试链路在工作**（旧二进制在固定代理死路上是 `000` 直接失败，不重试）；
+- 1 行是 `上报复验拒绝 16/16 条`：scanner 上报的候选被判据拒绝，属漏斗正常输出。
+
+结论：应用级 panic / ERROR 计数为 0，无重启，健康检查双入口均 ok。
+
 ## 回滚命令
 
 ```bash
@@ -218,7 +245,8 @@ ssh vps-lax '
 3. 网关端到端：同一脚本、同一目标、同一 Key，部署前 0/20 → 部署后 59/70（84.3%）；
 4. 对比数据可复核：`goal-evidence/2027-01-01-gateway-e2e-result.txt`；
 5. 线上连续运行无新告警：`systemctl is-active fph-api` = active、
-   journalctl 无 panic / ERROR 级新增。
+   journalctl 无 panic / ERROR 级新增（复核记录见「部署后连续运行观察」段，
+   部署后 16 分钟：`NRestarts=0`、panic 0、非 GIN 的 ERROR 0）。
 
 ## 回滚触发条件
 
