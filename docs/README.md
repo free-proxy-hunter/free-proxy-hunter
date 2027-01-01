@@ -38,6 +38,7 @@ design / ops / guides / notes / archive），**不要平铺在 `docs/` 根**；�
 - [ops/2026-12-29-funnel-24h.md](ops/2026-12-29-funnel-24h.md) — 漏斗 24 小时实测（scanner round_funnel / prober 存活与复活 / 上报复验 / 可派发与隧道分档），含每条数字的复现命令与瓶颈排序。
 - [ops/2026-12-30-pool-effectiveness-audit.md](ops/2026-12-30-pool-effectiveness-audit.md) — 代理池有效性审计：442 条 available 三通道全量实测（84.8% 明文可用 / 12.7% HTTPS 可用 / 6.3% 真无效），首轮判死 70% 是抖动、现有判据 precision 80.6%。
 - [audits/2026-12-31-prod-pool-sample-effectiveness.md](audits/2026-12-31-prod-pool-sample-effectiveness.md) — prod 池抽样有效率（131 条分层抽样，两轮收敛 73.3% / 单次 51.1% / 活样本隧道率 22.9%），含与 12-30 全量审计的口径差异与 protocol 映射坑。
+- [audits/2027-01-01-liveness-error-baseline.md](audits/2027-01-01-liveness-error-baseline.md) — 探活错误率基线（单次判死误杀 45.0% / 3 轮收敛 24.6% / 判活可靠性 84.6%）、Inconclusive 标签混用导致 26.6% 失败被漏记、死库存 24h 只捞 1.2%，含付费可用度阈值（L2 稳定档仅 40 条）与只读复跑脚本。
 
 ## design 与 archive（按日期归档的设计、交付与历史验收记录）
 

@@ -1,0 +1,97 @@
+
+===== 0 采集时间与库版本 =====
+utc=2027-01-01T11:20:35Z
+mysql=8.0.46-0ubuntu0.22.04.6
+
+===== 1 池状态与新鲜度 =====
+status=dead n=44302
+status=available n=528
+status=auth_required n=105
+available_fresh30m=528 available_stale30m=0
+
+===== 2 24h 复验规模（按来源/协议） =====
+source=api-prober checks=76216 alive=41840 alive_pct=54.9
+source=scan checks=6212 alive=6212 alive_pct=100.0
+proto=http checks=46721 alive=18524 alive_pct=39.6
+proto=socks5 checks=14698 alive=11237 alive_pct=76.5
+proto=socks4 checks=14797 alive=12079 alive_pct=81.6
+
+===== 3 失败分类（24h，含 Inconclusive 占比） =====
+stage=egress kind=connect n=23264 alive=0
+stage=egress kind=echo-reject n=4954 alive=0
+stage=general kind=echo-reject n=4188 alive=0
+stage=general kind=connect n=1970 alive=0
+inconclusive_share_24h=26.6% inconclusive_n=9142 fail_n=34376
+
+===== 4 隧道档位（24h 写库口径） =====
+tunnel_kind=unsupported n=46034
+tunnel_kind=failed-chain n=20055
+tunnel_kind=ok n=7791
+tunnel_kind=(未探) n=6212
+tunnel_kind=unknown n=2336
+
+===== 5 available 桶 24h 真值（按代理计数） =====
+available_proxies=528 alive_ever=521 always_dead=7 alive_ever_pct=98.7
+proto=http always_dead=5 always_alive=17 flapping=229 flapping_pct=91.2
+proto=socks4 always_dead=1 always_alive=10 flapping=135 flapping_pct=92.5
+proto=socks5 always_dead=1 always_alive=13 flapping=117 flapping_pct=89.3
+
+===== 6 误杀矩阵：1/2/3 轮口径（判死点后 30 分钟内是否又观测到活） =====
+K=1 proto=socks4 kills=1430 later_alive=954 no_obs=43 kill_err_pct=68.8
+K=1 proto=socks5 kills=1015 later_alive=729 no_obs=25 kill_err_pct=73.6
+K=1 proto=http kills=9782 later_alive=3749 no_obs=99 kill_err_pct=38.7
+K=2 proto=socks4 kills=452 later_alive=157 no_obs=32 kill_err_pct=37.4
+K=2 proto=socks5 kills=270 later_alive=120 no_obs=20 kill_err_pct=48.0
+K=2 proto=http kills=5964 later_alive=1846 no_obs=74 kill_err_pct=31.3
+K=3 proto=socks4 kills=277 later_alive=45 no_obs=23 kill_err_pct=17.7
+K=3 proto=socks5 kills=131 later_alive=36 no_obs=13 kill_err_pct=30.5
+K=3 proto=http kills=4064 later_alive=994 no_obs=63 kill_err_pct=24.8
+
+===== 7 判活可靠性：连续 k 次全活后，下一次仍活的比例 =====
+K=1 proto=socks4 after_k_pass=11139 still_alive=10058 no_obs=125 next_alive_pct=91.3
+K=1 proto=socks5 after_k_pass=9939 still_alive=9094 no_obs=118 next_alive_pct=92.6
+K=1 proto=http after_k_pass=14888 still_alive=10937 no_obs=176 next_alive_pct=74.3
+K=2 proto=socks4 after_k_pass=10058 still_alive=9188 no_obs=96 next_alive_pct=92.2
+K=2 proto=socks5 after_k_pass=9094 still_alive=8416 no_obs=94 next_alive_pct=93.5
+K=2 proto=http after_k_pass=10937 still_alive=9004 no_obs=116 next_alive_pct=83.2
+K=3 proto=socks4 after_k_pass=9188 still_alive=8436 no_obs=88 next_alive_pct=92.7
+K=3 proto=socks5 after_k_pass=8416 still_alive=7826 no_obs=87 next_alive_pct=94.0
+K=3 proto=http after_k_pass=9004 still_alive=7841 no_obs=94 next_alive_pct=88.0
+K=4 proto=socks4 after_k_pass=8436 still_alive=7799 no_obs=84 next_alive_pct=93.4
+K=4 proto=socks5 after_k_pass=7826 still_alive=7309 no_obs=80 next_alive_pct=94.4
+K=4 proto=http after_k_pass=7841 still_alive=7015 no_obs=74 next_alive_pct=90.3
+
+===== 8 回显站维度：egress 阶段失败是否集中在某一站（限流 vs 候选自身） =====
+echo_host=ip-api.com fail_n=3620
+echo_host=ipinfo.io fail_n=3606
+echo_host=ip.3322.net fail_n=3379
+echo_host=api.ipify.org fail_n=3277
+echo_host=ipv4.icanhazip.com fail_n=2932
+echo_host=ident.me fail_n=2913
+echo_host=ifconfig.me fail_n=2890
+echo_host=myip.ipip.net fail_n=2831
+echo_host=checkip.amazonaws.com fail_n=2770
+
+===== 9 Inconclusive 语义核查：general 阶段 echo-reject 的代理是否其实有决定性失败证据 =====
+ge_proxies=233 also_general_connect=149 also_alive=230
+
+===== 10 死库存：判死原因、24h 探测覆盖与捞回缺口 =====
+dead_n=44302
+dead_probed_24h=524 probes=29194 alive=7045
+dead_due_now=43778 dead_future=524
+
+===== 11 当前派发资格（available + 30min 新鲜 + 最后一次 alive） =====
+proto=http avail=251 fresh30m=251 fresh_and_alive=180
+proto=socks4 avail=146 fresh30m=146 fresh_and_alive=128
+proto=socks5 avail=131 fresh30m=131 fresh_and_alive=119
+
+===== 12 探测密度：30min 窗口内同一代理被探测次数 =====
+probes_in_30m=1 proxies=59
+probes_in_30m=2 proxies=345
+probes_in_30m=3 proxies=121
+probes_in_30m=4 proxies=21
+probes_in_30m=5 proxies=2
+probes_in_30m=6 proxies=1
+probes_in_30m=7 proxies=3
+probes_in_30m=9 proxies=3
+probes_in_30m=10 proxies=33
