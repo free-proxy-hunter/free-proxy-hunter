@@ -71,10 +71,16 @@ func (c Candidate) Key() string {
 	return c.IP + ":" + strconv.Itoa(c.Port)
 }
 
-// TunnelCapableProtocols 是「按协议语义就有完整 TCP 隧道能力」的集合。
+// TunnelCapableProtocols 是「按协议语义**保证**能做到 TCP 隧道」的集合，
+// 用于选池优先序（哪些协议可以无条件排进隧道档），**不是探针准入判据**。
 //
-// 不包含 http/https：免费 HTTP 代理大多是透明/正向代理，CONNECT 会被
-// 关连接或回 500（实测 15 抽样只有 1 个能做 CONNECT，socks 系 13/15）。
+// 不包含 http/https：免费 HTTP 代理里有相当一部分会把 CONNECT 关掉或回 5xx，
+// 所以不能把它们「保证」进隧道档。但这只是保证集，不代表其余协议不能探：
+// HTTP 代理本来就有 CONNECT 语义（DialThroughProxy 对 IsHTTPStyle 走 HTTPConnect），
+// 能不能过要由真实拨号说了算——2027-01-02 prod 实测，新入库的 http 条目
+// 78.7%（122/155）能过 CONNECT + 证书校验，与 socks 系（72%~77%）同档。
+// 把这张表当探针过滤器会把六成 HTTPS 供给挡在档案外
+// （取证见 docs/audits/2027-01-02-scanner-funnel-baseline.md §7）。
 var TunnelCapableProtocols = []string{"socks5", "socks4", "socks4a"}
 
 // IsHTTPStyle 报告该协议是否属于「HTTP 代理语义」（支持 CONNECT 与正向转发）。
